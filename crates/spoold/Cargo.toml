@@ -4,3 +4,6 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+axum = "0.8.9"
+spool-api = { version = "0.1.0", path = "../spool-api" }
+tokio = { version = "1.54.1", features = ["full"] }
