@@ -1,3 +1,69 @@
-fn main() {
-    println!("Hello, world!");
+use std::io::IsTerminal;
+use std::net::SocketAddr;
+
+use anyhow::Context;
+use axum::{Json, Router, routing::get};
+use spool_api::Health;
+use tokio::net::TcpListener;
+use tokio::signal::unix::{SignalKind, signal};
+use tracing::info;
+use tracing_subscriber::EnvFilter;
+
+const DEFAULT_ADDR: &str = "127.0.0.1:7878";
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    init_tracing();
+
+    let addr = listen_addr()?;
+    let listener = TcpListener::bind(addr)
+        .await
+        .with_context(|| format!("failed to bind {addr}"))?;
+
+    info!(%addr, version = env!("CARGO_PKG_VERSION"), "spoold listening");
+
+    axum::serve(listener, router())
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+        .context("server error")?;
+
+    info!("spoold stopped");
+
+    Ok(())
+}
+
+fn router() -> Router {
+    Router::new().route("/health", get(health))
+}
+
+async fn health() -> Json<Health> {
+    Json(Health {
+        status: "ok".into(),
+        version: env!("CARGO_PKG_VERSION").into(),
+    })
+}
+
+fn init_tracing() {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .with_ansi(std::io::stderr().is_terminal())
+        .init();
+}
+
+fn listen_addr() -> anyhow::Result<SocketAddr> {
+    let raw = std::env::var("SPOOL_ADDR").unwrap_or_else(|_| DEFAULT_ADDR.to_owned());
+    raw.parse()
+        .with_context(|| format!("invalid SPOOL_ADDR: {raw}"))
+}
+
+async fn shutdown_signal() {
+    let mut sigterm = signal(SignalKind::terminate()).expect("failed to install SIGTERM handler");
+    let mut sigint = signal(SignalKind::interrupt()).expect("failed to install SIGINT handler");
+
+    tokio::select! {
+        _ = sigterm.recv() => info!("received SIGTERM, shutting down"),
+        _ = sigint.recv() => info!("received SIGINT, shutting down"),
+    }
 }
