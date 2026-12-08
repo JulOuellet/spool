@@ -4,6 +4,7 @@ use std::net::SocketAddr;
 use anyhow::Context;
 use axum::{Json, Router, routing::get};
 use spool_api::Health;
+use spool_core::db;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::info;
@@ -14,6 +15,10 @@ const DEFAULT_ADDR: &str = "127.0.0.1:7878";
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     init_tracing();
+
+    let db_path = db::default_path()?;
+    let pool = db::open(&db_path).await?;
+    info!(path = %db_path.display(), "database ready");
 
     let addr = listen_addr()?;
     let listener = TcpListener::bind(addr)
@@ -27,6 +32,7 @@ async fn main() -> anyhow::Result<()> {
         .await
         .context("server error")?;
 
+    pool.close().await;
     info!("spoold stopped");
 
     Ok(())
