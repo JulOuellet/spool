@@ -1,0 +1,151 @@
+<script lang="ts">
+  import { Handle, Position, type NodeProps } from '@xyflow/svelte'
+  import { enqueue, findItem, openDependencies, queuePosition, taskColor, ui } from './board.svelte'
+
+  let { id }: NodeProps = $props()
+
+  const item = $derived(findItem(id))
+  const waitingOn = $derived(item ? openDependencies(item).length : 0)
+  const position = $derived(queuePosition(id))
+
+  const state = $derived.by(() => {
+    if (!item) return { kind: 'todo', label: '' }
+    if (item.status === 'done') return { kind: 'done', label: 'done' }
+    if (item.status === 'in_progress') return { kind: 'active', label: 'in progress' }
+    if (waitingOn > 0) return { kind: 'waiting', label: `waiting on ${waitingOn}` }
+    return { kind: 'ready', label: 'ready' }
+  })
+</script>
+
+{#if item}
+  <div
+    class="card {state.kind}"
+    class:highlighted={ui.highlighted === id}
+    style:--task={taskColor(item.taskId)}
+  >
+    <Handle type="target" position={Position.Left} isConnectable={false} />
+    <div class="title">{item.title}</div>
+    <div class="meta">
+      <span class="state"><span class="dot"></span>{state.label}</span>
+      {#if position}
+        <span class="queued">#{position} in queue</span>
+      {:else if item.status !== 'done'}
+        <button class="nodrag" onclick={() => enqueue(id)}>Queue →</button>
+      {/if}
+    </div>
+    <Handle type="source" position={Position.Right} isConnectable={false} />
+  </div>
+{/if}
+
+<style>
+  .card {
+    box-sizing: border-box;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 0.55rem 0.7rem;
+    background: color-mix(in oklab, var(--task) 7%, var(--raised));
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    font-size: 13px;
+    line-height: 1.3;
+    cursor: grab;
+    transition:
+      opacity 0.25s,
+      border-color 0.2s,
+      box-shadow 0.2s;
+  }
+
+  .card:hover {
+    border-color: var(--muted);
+  }
+
+  .card.active {
+    border-color: var(--task);
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--task) 25%, transparent);
+  }
+
+  .card.done {
+    opacity: 0.6;
+  }
+
+  .card.done .title {
+    text-decoration: line-through;
+  }
+
+  .card.waiting {
+    border-style: dashed;
+  }
+
+  .card.highlighted {
+    border-color: var(--task);
+    box-shadow: 0 0 0 6px color-mix(in oklab, var(--task) 30%, transparent);
+  }
+
+  .title {
+    font-weight: 500;
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+
+  .meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--muted);
+  }
+
+  .state {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+  }
+
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--muted);
+  }
+
+  .ready .dot {
+    background: var(--ready);
+  }
+
+  .active .dot {
+    background: var(--task);
+  }
+
+  .queued {
+    color: var(--task);
+    font-weight: 600;
+  }
+
+  button {
+    padding: 0 0.4rem;
+    font-size: 11px;
+    border-radius: 5px;
+    opacity: 0;
+    transition: opacity 0.15s;
+  }
+
+  .card:hover button {
+    opacity: 1;
+  }
+
+  .card :global(.svelte-flow__handle) {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  :global(.far) .card {
+    opacity: 0;
+    pointer-events: none;
+  }
+</style>

@@ -1,0 +1,254 @@
+<script lang="ts">
+  import {
+    Background,
+    Panel,
+    SvelteFlow,
+    useSvelteFlow,
+    useViewport,
+    type Viewport,
+  } from '@xyflow/svelte'
+  import '@xyflow/svelte/dist/style.css'
+  import { tick, untrack } from 'svelte'
+  import AxisNode from './AxisNode.svelte'
+  import { enqueue, nextItem, ui, type View } from './board.svelte'
+  import { today } from './dates'
+  import ItemNode from './ItemNode.svelte'
+  import { AXIS_HEIGHT, buildEdges, buildNodes, CARD_HEIGHT, CARD_WIDTH, dayToX } from './layout'
+  import QueueDock from './QueueDock.svelte'
+  import TaskNode from './TaskNode.svelte'
+
+  const nodeTypes = { axis: AxisNode, task: TaskNode, item: ItemNode }
+  const MARGIN = 40
+  // Room kept clear at the bottom of the canvas for the queue dock.
+  const DOCK_SPACE = 180
+  // Below this zoom, cards are too small to read, so tasks collapse into summaries.
+  const SUMMARY_ZOOM = 0.6
+  // The zoom used when flying to a single card.
+  const READING_ZOOM = 0.85
+  // Where today sits across the window when the timeline opens.
+  const TODAY_AT = 0.25
+  const padding = {
+    top: `${MARGIN}px`,
+    left: `${MARGIN}px`,
+    right: `${MARGIN}px`,
+    bottom: `${DOCK_SPACE}px`,
+  } as const
+
+  const flow = useSvelteFlow()
+  const viewport = useViewport()
+
+  let nodes = $state.raw(buildNodes(ui.view))
+  let edges = $state.raw(buildEdges())
+  let dock = $state<HTMLElement>()
+  let width = $state(0)
+  let height = $state(0)
+  // True while tasks glide between their timeline and map positions.
+  let switching = $state(false)
+  let flowReady = $state(false)
+  let opened = false
+
+  const timeline = $derived(ui.view === 'timeline')
+  const far = $derived(viewport.current.zoom < SUMMARY_ZOOM)
+
+  $effect(() => {
+    edges = buildEdges()
+  })
+
+  $effect(() => {
+    ui.layoutVersion
+    nodes = untrack(() => buildNodes(ui.view))
+  })
+
+  // The opening view needs both the canvas and the window size, which arrive separately.
+  $effect(() => {
+    if (flowReady && width > 0 && height > 0 && !opened) {
+      opened = true
+      untrack(() => showOverview(0))
+    }
+  })
+
+  // Keeps the timeline from being scrolled past its first or last day.
+  function clampX(x: number, zoom: number): number {
+    const axisWidth = (nodes.find((node) => node.id === 'axis')?.width ?? 0) * zoom
+    const leftmost = Math.min(MARGIN, width - MARGIN - axisWidth)
+    return Math.max(leftmost, Math.min(MARGIN, x))
+  }
+
+  // The fixed timeline view: every row visible, today a quarter of the way across.
+  function timelineHome(): Viewport {
+    const axisHeight = nodes.find((node) => node.id === 'axis')?.height ?? 1
+    const zoom = (height - MARGIN - DOCK_SPACE) / axisHeight
+    return {
+      x: clampX(width * TODAY_AT - dayToX(today()) * zoom, zoom),
+      y: MARGIN + AXIS_HEIGHT * zoom,
+      zoom,
+    }
+  }
+
+  function showOverview(duration = 500) {
+    if (timeline) {
+      flow.setViewport(timelineHome(), { duration })
+    } else {
+      flow.fitView({ duration, padding })
+    }
+  }
+
+  // Shows the whole task when its cards stay readable; a long one opens on its next item instead.
+  function focusTask(id: string) {
+    const taskWidth = flow.getNode(id)?.width ?? 0
+    const next = nextItem(id)
+    if (next && taskWidth * SUMMARY_ZOOM > width - 2 * MARGIN) {
+      focusItem(next.id)
+    } else {
+      flow.fitView({ nodes: [{ id }], duration: 500, padding, maxZoom: 1.1 })
+    }
+  }
+
+  function focusItem(id: string) {
+    const position = flow.getInternalNode(id)?.internals.positionAbsolute
+    if (!position) return
+    // Centre the card in the part of the canvas the dock leaves free.
+    const dockOffset = DOCK_SPACE / 2 / READING_ZOOM
+    flow.setCenter(position.x + CARD_WIDTH / 2, position.y + CARD_HEIGHT / 2 + dockOffset, {
+      zoom: READING_ZOOM,
+      duration: 500,
+    })
+    ui.highlighted = id
+    setTimeout(() => (ui.highlighted = null), 1800)
+  }
+
+  async function switchView(view: View) {
+    if (view === ui.view) return
+    switching = true
+    ui.view = view
+    ui.layoutVersion++
+    await tick()
+    requestAnimationFrame(() => showOverview())
+    setTimeout(() => (switching = false), 600)
+  }
+
+  // In the timeline the wheel moves through time instead of zooming.
+  function onwheel(event: WheelEvent) {
+    if (!timeline || (event.target as Element).closest('.dock')) return
+    event.preventDefault()
+    event.stopPropagation()
+    const { x, y, zoom } = viewport.current
+    flow.setViewport({ x: clampX(x - event.deltaY - event.deltaX, zoom), y, zoom })
+  }
+
+  function isOverDock(event: MouseEvent | TouchEvent): boolean {
+    const y = 'clientY' in event ? event.clientY : event.changedTouches[0].clientY
+    return dock !== undefined && y >= dock.getBoundingClientRect().top
+  }
+</script>
+
+<svelte:window onkeydown={(event) => event.key === 'Escape' && showOverview()} />
+
+<div
+  class="board"
+  class:far
+  class:switching
+  bind:clientWidth={width}
+  bind:clientHeight={height}
+  onwheelcapture={onwheel}
+>
+  <SvelteFlow
+    bind:nodes
+    bind:edges
+    {nodeTypes}
+    minZoom={0.15}
+    maxZoom={1.6}
+    nodesConnectable={false}
+    zoomOnDoubleClick={false}
+    zoomOnScroll={!timeline}
+    zoomOnPinch={!timeline}
+    panOnDrag={!timeline}
+    oninit={() => (flowReady = true)}
+    onnodeclick={({ node }) => node.type === 'task' && focusTask(node.id)}
+    onnodedrag={({ event }) => (ui.draggingOverDock = isOverDock(event))}
+    onnodedragstop={({ targetNode, event }) => {
+      if (targetNode && isOverDock(event)) enqueue(targetNode.id)
+      ui.draggingOverDock = false
+      // Cards always return to their computed place; dragging is only a gesture.
+      ui.layoutVersion++
+    }}
+  >
+    <Background gap={24} patternColor="var(--grid)" />
+    <Panel position="top-left">
+      <button onclick={() => showOverview()} disabled={far}>
+        ← {timeline ? 'Timeline' : 'All tasks'}
+      </button>
+    </Panel>
+    <Panel position="top-right">
+      <div class="views">
+        <button aria-pressed={timeline} onclick={() => switchView('timeline')}>Timeline</button>
+        <button aria-pressed={!timeline} onclick={() => switchView('map')}>Map</button>
+      </div>
+    </Panel>
+  </SvelteFlow>
+
+  <QueueDock bind:element={dock} onselect={focusItem} />
+</div>
+
+<style>
+  .board {
+    position: relative;
+    width: 100%;
+    height: 100%;
+  }
+
+  .board :global(.svelte-flow) {
+    background: var(--bg);
+  }
+
+  .board :global(.svelte-flow__edges) {
+    transition: opacity 0.25s;
+  }
+
+  .board.far :global(.svelte-flow__edges),
+  .board.switching :global(.svelte-flow__edges) {
+    opacity: 0;
+  }
+
+  .board.switching :global(.svelte-flow__node) {
+    transition:
+      transform 0.45s ease,
+      width 0.45s ease;
+  }
+
+  .board :global(.svelte-flow__edge-path) {
+    stroke: var(--edge);
+    stroke-width: 1.5;
+  }
+
+  .board :global(.svelte-flow__edge.satisfied .svelte-flow__edge-path) {
+    stroke: var(--ready);
+  }
+
+  button:disabled {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .views {
+    display: flex;
+  }
+
+  .views button {
+    border-radius: 0;
+  }
+
+  .views button:first-child {
+    border-radius: 6px 0 0 6px;
+  }
+
+  .views button:last-child {
+    border-radius: 0 6px 6px 0;
+    border-left: none;
+  }
+
+  .board :global(.svelte-flow__attribution) {
+    background: none;
+    opacity: 0.4;
+  }
+</style>

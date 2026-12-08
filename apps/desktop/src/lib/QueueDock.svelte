@@ -1,0 +1,283 @@
+<script lang="ts">
+  import { flip } from 'svelte/animate'
+  import { fade } from 'svelte/transition'
+  import {
+    addOrphan,
+    board,
+    complete,
+    dequeue,
+    findItem,
+    findTask,
+    moveInQueue,
+    start,
+    taskColor,
+    ui,
+  } from './board.svelte'
+
+  let {
+    element = $bindable(),
+    onselect,
+  }: { element?: HTMLElement; onselect: (id: string) => void } = $props()
+
+  const queued = $derived(board.queue.map(findItem).filter((item) => item !== undefined))
+
+  let list: HTMLElement
+  let newTitle = $state('')
+  let dragging = $state<string | null>(null)
+  let moved = false
+  // Cards animate into place after a swap; ignore the pointer until they settle.
+  let lockedUntil = 0
+
+  function submit(event: SubmitEvent) {
+    event.preventDefault()
+    const title = newTitle.trim()
+    if (title) addOrphan(title)
+    newTitle = ''
+  }
+
+  function onpointerdown(event: PointerEvent, id: string) {
+    if ((event.target as HTMLElement).closest('button')) return
+    dragging = id
+    moved = false
+    list.setPointerCapture(event.pointerId)
+  }
+
+  function onpointermove(event: PointerEvent) {
+    if (!dragging || performance.now() < lockedUntil) return
+    const cards = [...list.querySelectorAll<HTMLElement>('[data-id]')]
+    const target = cards.find((card) => {
+      const rect = card.getBoundingClientRect()
+      return card.dataset.id !== dragging && event.clientX >= rect.left && event.clientX <= rect.right
+    })
+    if (!target) return
+    moveInQueue(dragging, board.queue.indexOf(target.dataset.id!))
+    moved = true
+    lockedUntil = performance.now() + 220
+  }
+
+  function onpointerup() {
+    if (dragging && !moved) onselect(dragging)
+    dragging = null
+  }
+</script>
+
+<section class="dock" class:receiving={ui.draggingOverDock} bind:this={element}>
+  <form onsubmit={submit}>
+    <input bind:value={newTitle} placeholder="Slip something in…" aria-label="New queue item" />
+  </form>
+
+  <div class="list" bind:this={list} {onpointermove} {onpointerup} role="list">
+    {#each queued as item, index (item.id)}
+      <div
+        class="card"
+        class:now={index === 0}
+        class:active={item.status === 'in_progress'}
+        class:dragging={dragging === item.id}
+        data-id={item.id}
+        style:--task={taskColor(item.taskId)}
+        role="listitem"
+        animate:flip={{ duration: 200 }}
+        transition:fade={{ duration: 150 }}
+        onpointerdown={(event) => onpointerdown(event, item.id)}
+      >
+        <div class="origin">
+          {findTask(item.taskId)?.key ?? 'one-off'}
+          {#if index === 0}<span>{item.status === 'in_progress' ? 'now' : 'next'}</span>{/if}
+        </div>
+        <div class="title">{item.title}</div>
+        <div class="actions">
+          {#if index === 0}
+            {#if item.status === 'in_progress'}
+              <button class="primary" onclick={() => complete(item.id)}>Done</button>
+            {:else}
+              <button class="primary" onclick={() => start(item.id)}>Start</button>
+            {/if}
+          {/if}
+          <button onclick={() => dequeue(item.id)} title="Remove from queue">Remove</button>
+        </div>
+      </div>
+    {:else}
+      <p class="empty">The queue is empty. Drag a card here, or use its “Queue →” button.</p>
+    {/each}
+  </div>
+
+  <div class="you" title="You work the queue from this end">
+    <div class="avatar"></div>
+    You
+  </div>
+</section>
+
+<style>
+  .dock {
+    position: absolute;
+    left: 1rem;
+    right: 1rem;
+    bottom: 1rem;
+    z-index: 10;
+    display: flex;
+    align-items: stretch;
+    gap: 1rem;
+    height: 132px;
+    padding: 0.9rem 1rem;
+    box-sizing: border-box;
+    background: color-mix(in oklab, var(--surface) 95%, transparent);
+    backdrop-filter: blur(14px);
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    box-shadow: 0 12px 40px rgb(0 0 0 / 0.4);
+    transition:
+      border-color 0.15s,
+      box-shadow 0.15s;
+  }
+
+  .dock.receiving {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 4px color-mix(in oklab, var(--accent) 25%, transparent);
+  }
+
+  form {
+    display: flex;
+    align-items: center;
+  }
+
+  input {
+    width: 11rem;
+    padding: 0.5rem 0.7rem;
+    font: inherit;
+    font-size: 13px;
+    color: inherit;
+    background: transparent;
+    border: 1px dashed var(--border);
+    border-radius: 10px;
+  }
+
+  input::placeholder {
+    color: var(--muted);
+  }
+
+  input:focus {
+    outline: none;
+    border-color: var(--accent);
+  }
+
+  /* The queue flows towards "you" on the right, so the first item sits rightmost. */
+  .list {
+    flex: 1;
+    display: flex;
+    flex-direction: row-reverse;
+    align-items: stretch;
+    gap: 1.6rem;
+    overflow-x: auto;
+    touch-action: none;
+  }
+
+  .card {
+    position: relative;
+    flex: 0 0 190px;
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    padding: 0.55rem 0.7rem;
+    box-sizing: border-box;
+    background: color-mix(in oklab, var(--task) 10%, var(--raised));
+    border: 1px solid var(--border);
+    border-left: 6px solid var(--task);
+    border-radius: 10px;
+    font-size: 13px;
+    line-height: 1.3;
+    cursor: grab;
+    user-select: none;
+  }
+
+  .card::after {
+    content: '→';
+    position: absolute;
+    right: -1.3rem;
+    top: 50%;
+    translate: 0 -50%;
+    color: var(--muted);
+  }
+
+  .card.now {
+    flex-basis: 230px;
+    border-color: var(--task);
+  }
+
+  .card.active {
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--task) 25%, transparent);
+  }
+
+  .card.dragging {
+    cursor: grabbing;
+    border-color: var(--task);
+    background: color-mix(in oklab, var(--task) 24%, var(--raised));
+  }
+
+  .origin {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--task);
+  }
+
+  .origin span {
+    color: var(--text);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+
+  .title {
+    flex: 1;
+    font-weight: 500;
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+
+  .actions {
+    display: flex;
+    gap: 0.4rem;
+  }
+
+  .actions button {
+    padding: 0.05rem 0.5rem;
+    font-size: 11px;
+  }
+
+  .card:not(.now) .actions {
+    opacity: 0;
+    transition: opacity 0.15s;
+  }
+
+  .card:hover .actions {
+    opacity: 1;
+  }
+
+  .empty {
+    margin: auto;
+    font-size: 13px;
+    color: var(--muted);
+  }
+
+  .you {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.3rem;
+    padding-left: 0.4rem;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--muted);
+  }
+
+  .avatar {
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    background: var(--text);
+  }
+</style>

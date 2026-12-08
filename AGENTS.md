@@ -12,6 +12,9 @@ one item at a time. The aim is to reduce context-switching cost.
   explain each one.
 - Keep code idiomatic Rust.
 - Keep code comments to a minimum: only for constraints the code cannot show.
+- Product and design decisions are recorded in `docs/design.md` (local notes, not
+  committed, so the file may be absent in a fresh clone). Read it before
+  design work, and add an entry when a decision is made or changed.
 
 ## Crates
 

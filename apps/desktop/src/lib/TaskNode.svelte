@@ -1,0 +1,187 @@
+<script lang="ts">
+  import { NodeResizeControl, ResizeControlVariant, type NodeProps } from '@xyflow/svelte'
+  import { board, findTask, nextItem, setDue, taskColor, taskItems, ui } from './board.svelte'
+  import { addDays, daysBetween, describeDue, formatDay, today } from './dates'
+  import { DAY_WIDTH, minTaskWidth } from './layout'
+
+  let { id }: NodeProps = $props()
+
+  const task = $derived(findTask(id))
+  const items = $derived(taskItems(id))
+  const done = $derived(items.filter((item) => item.status === 'done').length)
+  const queued = $derived(items.filter((item) => board.queue.includes(item.id)).length)
+  const next = $derived(nextItem(id))
+  const daysLeft = $derived(task ? daysBetween(today(), task.due) : 0)
+  const urgency = $derived(daysLeft < 0 ? 'overdue' : daysLeft <= 3 ? 'soon' : '')
+</script>
+
+{#if task}
+  <div class="task" style:--task={taskColor(id)}>
+    <header>
+      <span class="key">{task.key}</span>
+      <span class="name">{task.title}</span>
+      <span class="due {urgency}">{formatDay(task.due)} · {describeDue(task.due)}</span>
+      <span class="count">{done}/{items.length}</span>
+    </header>
+
+    <div class="summary">
+      <div class="top">
+        <span class="key">{task.key}</span>
+        <span class="due {urgency}">{formatDay(task.due)} · {describeDue(task.due)}</span>
+      </div>
+      <div class="name">{task.title}</div>
+      <div class="bar"><div style:width="{(done / items.length) * 100}%"></div></div>
+      <div class="facts">
+        {done} of {items.length} done{queued > 0 ? ` · ${queued} in queue` : ''}
+      </div>
+      {#if next}
+        <div class="next">
+          <span>{next.status === 'in_progress' ? 'Now' : 'Next'}</span>
+          {next.title}
+        </div>
+      {/if}
+    </div>
+
+    {#if ui.view === 'timeline'}
+      <!-- Dragging the right edge moves the due date. -->
+      <NodeResizeControl
+        position="right"
+        variant={ResizeControlVariant.Line}
+        minWidth={minTaskWidth(id)}
+        onResize={(_, { width }) => setDue(id, addDays(task.start, Math.round(width / DAY_WIDTH)))}
+        onResizeEnd={() => ui.layoutVersion++}
+      />
+    {/if}
+  </div>
+{/if}
+
+<style>
+  .task {
+    box-sizing: border-box;
+    width: 100%;
+    height: 100%;
+    position: relative;
+    background: color-mix(in oklab, var(--task) 9%, var(--surface));
+    border: 1px solid color-mix(in oklab, var(--task) 30%, transparent);
+    border-right: 6px solid var(--task);
+    border-radius: 14px;
+    cursor: pointer;
+  }
+
+  header {
+    display: flex;
+    align-items: baseline;
+    gap: 0.6rem;
+    padding: 1rem 1.75rem 0;
+    font-size: 15px;
+    white-space: nowrap;
+    transition: opacity 0.25s;
+  }
+
+  .key {
+    font-weight: 600;
+    color: var(--task);
+  }
+
+  header .name {
+    font-weight: 500;
+  }
+
+  .due {
+    margin-left: auto;
+    color: var(--muted);
+  }
+
+  .due.soon {
+    color: var(--warning);
+    font-weight: 600;
+  }
+
+  .due.overdue {
+    color: var(--danger);
+    font-weight: 600;
+  }
+
+  .count {
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .summary {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 0.35rem;
+    padding: 0 2rem;
+    overflow: hidden;
+    white-space: nowrap;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.25s;
+  }
+
+  .top {
+    display: flex;
+    align-items: baseline;
+    font-size: 28px;
+  }
+
+  .summary .name {
+    font-size: 54px;
+    font-weight: 500;
+    letter-spacing: -0.03em;
+    line-height: 1.15;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .bar {
+    height: 12px;
+    margin: 0.3rem 0;
+    background: color-mix(in oklab, var(--task) 18%, transparent);
+    border-radius: 6px;
+    overflow: hidden;
+  }
+
+  .bar div {
+    height: 100%;
+    background: var(--task);
+    border-radius: 6px;
+    transition: width 0.4s;
+  }
+
+  .facts {
+    font-size: 28px;
+    color: var(--muted);
+  }
+
+  .next {
+    font-size: 30px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .next span {
+    margin-right: 0.5rem;
+    font-size: 20px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--task);
+  }
+
+  .task :global(.svelte-flow__resize-control.line) {
+    width: 14px;
+    border: none;
+  }
+
+  :global(.far) header {
+    opacity: 0;
+  }
+
+  :global(.far) .summary {
+    opacity: 1;
+  }
+</style>
