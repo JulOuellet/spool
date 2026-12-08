@@ -1,0 +1,82 @@
+# spool
+
+A workflow manager. Work items from several parallel tasks (Jira
+epics) plus one-off requests are ordered into a single queue that is processed
+one item at a time. The aim is to reduce context-switching cost.
+
+## How to work on this project
+
+- Discuss a step and its tradeoffs before writing code, and wait for a
+  go-ahead.
+- Write code in small pieces (about one file or one concept at a time) and
+  explain each one.
+- Keep code idiomatic Rust.
+- Keep code comments to a minimum: only for constraints the code cannot show.
+
+## Crates
+
+```
+spool-cli ──> spool-api <── spoold ──> spool-core
+```
+
+- `spool-core` (lib): domain types, rules, SQL, migrations. No HTTP, no JSON,
+  no dependency on `spool-api`.
+- `spool-api` (lib): request and response types with serde. No logic.
+- `spoold` (bin): the daemon. Process lifecycle, config, axum routes, and
+  conversion between core types and api types.
+- `spool-cli` (bin): talks to spoold over HTTP, depends only on `spool-api`.
+
+A Tauri desktop app is planned as another client of spoold's HTTP API.
+
+## Domain layout
+
+Each domain is one file in `spool-core/src/`, with `items.rs` as the blueprint:
+
+- public domain types (`Item`, `ItemId`, `Status`);
+- a public `ItemService` struct holding the pool, which owns the rules and the
+  transactions (planned);
+- private SQL functions that take a connection (planned).
+
+Conventions:
+
+- No `Entity`, `DTO`, `Controller` or `Repository` names, and no traits that
+  exist only for mocking. Test against a real SQLite database.
+- Ids are newtypes over `i64` (`ItemId`).
+- Fixed sets of values are typed enums, not user-configurable.
+- Core defines its own error type; spoold maps it to HTTP status codes.
+
+## Database
+
+- SQLite through `sqlx`, opened in `spool-core/src/db.rs` with foreign keys on,
+  WAL mode and a busy timeout.
+- Location: `SPOOL_DB`, else `$XDG_DATA_HOME/spool/spool.db`, else
+  `~/.local/share/spool/spool.db`.
+- Migrations live in `crates/spool-core/migrations/` as
+  `NNNN_description.sql`, are embedded at compile time and run at startup.
+  Never edit a migration that has been applied; add a new one.
+- Tables are `STRICT`. Primary keys are `integer PRIMARY KEY`. Enums are text
+  with a `CHECK` constraint matching the Rust enum. Timestamps are ISO 8601 UTC
+  text.
+
+## Data model decisions
+
+- A task groups work items and is never in the queue itself. Items without a
+  task are allowed. Tasks arrive in a later migration that adds `task_id` to
+  `items`.
+- Item statuses: `todo`, `in_progress`, `blocked`, `done`.
+- One main queue ordered by `queue_pos`; position is the priority. A paused
+  item keeps its position. Done items stay visible until removed by hand.
+- Agents may insert an item at a position but may not reorder existing items.
+- Deferred: dependencies between items, linking items to herdr agent sessions.
+
+## Commands
+
+The dev shell comes from `flake.nix` through direnv. Python is not available.
+
+```
+cargo build
+cargo clippy --workspace
+SPOOL_DB=/tmp/spool-dev.db SPOOL_ADDR=127.0.0.1:7999 cargo run -p spoold
+```
+
+Use `SPOOL_DB` when running locally so the real database is not touched.
