@@ -1359,6 +1359,7 @@ dependencies = [
 name = "spool-cli"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "clap",
  "reqwest",
  "spool-api",
