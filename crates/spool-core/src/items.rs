@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use sqlx::{SqliteConnection, SqlitePool};
 
-use crate::Result;
+use crate::{Error, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, sqlx::Type)]
 #[sqlx(transparent)]
@@ -38,6 +38,11 @@ impl ItemService {
     }
 
     pub async fn create(&self, title: &str) -> Result<Item> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(Error::EmptyTitle);
+        }
+
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let queue_pos = next_queue_pos(&mut tx).await?;
         let item = insert(&mut tx, title, queue_pos).await?;
@@ -112,6 +117,16 @@ mod tests {
         assert_eq!(first.queue_pos, 1);
         assert_eq!(second.queue_pos, 2);
         assert_eq!(service.queue().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn create_rejects_a_blank_title() {
+        let service = ItemService::new(crate::db::test_pool().await);
+
+        let result = service.create("   ").await;
+
+        assert!(matches!(result, Err(Error::EmptyTitle)));
+        assert!(service.queue().await.unwrap().is_empty());
     }
 
     #[tokio::test]

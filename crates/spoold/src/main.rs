@@ -1,3 +1,6 @@
+mod error;
+mod routes;
+
 use std::io::IsTerminal;
 use std::net::SocketAddr;
 
@@ -5,6 +8,7 @@ use anyhow::Context;
 use axum::{Json, Router, routing::get};
 use spool_api::Health;
 use spool_core::db;
+use spool_core::items::ItemService;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::info;
@@ -27,7 +31,7 @@ async fn main() -> anyhow::Result<()> {
 
     info!(%addr, version = env!("CARGO_PKG_VERSION"), "spoold listening");
 
-    axum::serve(listener, router())
+    axum::serve(listener, router(ItemService::new(pool.clone())))
         .with_graceful_shutdown(shutdown_signal())
         .await
         .context("server error")?;
@@ -38,8 +42,11 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn router() -> Router {
-    Router::new().route("/health", get(health))
+fn router(items: ItemService) -> Router {
+    Router::new()
+        .route("/health", get(health))
+        .merge(routes::items::router())
+        .with_state(items)
 }
 
 async fn health() -> Json<Health> {
