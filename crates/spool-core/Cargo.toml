@@ -7,3 +7,7 @@ edition = "2024"
 anyhow = "1.0.105"
 chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "macros", "migrate", "chrono"] }
+thiserror = "2.0.21"
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["macros", "rt"] }

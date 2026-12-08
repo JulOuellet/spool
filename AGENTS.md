@@ -34,8 +34,8 @@ Each domain is one file in `spool-core/src/`, with `items.rs` as the blueprint:
 
 - public domain types (`Item`, `ItemId`, `Status`);
 - a public `ItemService` struct holding the pool, which owns the rules and the
-  transactions (planned);
-- private SQL functions that take a connection (planned).
+  transactions;
+- private SQL functions that take a connection.
 
 Conventions:
 

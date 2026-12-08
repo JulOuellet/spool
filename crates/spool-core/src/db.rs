@@ -46,3 +46,14 @@ pub fn default_path() -> anyhow::Result<PathBuf> {
 
     Ok(data_dir.join("spool/spool.db"))
 }
+
+#[cfg(test)]
+pub(crate) async fn test_pool() -> SqlitePool {
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    sqlx::migrate!().run(&pool).await.unwrap();
+    pool
+}
