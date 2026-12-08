@@ -5,7 +5,6 @@ use anyhow::Context;
 use sqlx::SqlitePool;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 
-/// Opens the database at `path`, creating the file and its directory if needed.
 pub async fn open(path: &Path) -> anyhow::Result<SqlitePool> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)
@@ -19,14 +18,19 @@ pub async fn open(path: &Path) -> anyhow::Result<SqlitePool> {
         .journal_mode(SqliteJournalMode::Wal)
         .busy_timeout(Duration::from_secs(5));
 
-    SqlitePoolOptions::new()
+    let pool = SqlitePoolOptions::new()
         .connect_with(options)
         .await
-        .with_context(|| format!("failed to open database {}", path.display()))
+        .with_context(|| format!("failed to open database {}", path.display()))?;
+
+    sqlx::migrate!()
+        .run(&pool)
+        .await
+        .context("failed to run migrations")?;
+
+    Ok(pool)
 }
 
-/// Where the database file lives: `SPOOL_DB` if set, otherwise
-/// `$XDG_DATA_HOME/spool/spool.db`, falling back to `~/.local/share`.
 pub fn default_path() -> anyhow::Result<PathBuf> {
     if let Some(path) = std::env::var_os("SPOOL_DB") {
         return Ok(PathBuf::from(path));
