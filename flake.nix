@@ -19,7 +19,20 @@
         rustfmt
         pkg-config
         sqlite
+        nodejs
+        wrapGAppsHook4
+        cargo-tauri
       ];
+
+      buildInputs = with pkgs; [
+        webkitgtk_4_1
+        librsvg
+      ];
+
+      # Lets the Tauri window find GTK settings schemas (display scale on Wayland).
+      shellHook = ''
+        export XDG_DATA_DIRS="$GSETTINGS_SCHEMAS_PATH:$XDG_DATA_DIRS"
+      '';
 
       RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
     };
