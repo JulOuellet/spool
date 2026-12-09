@@ -29,8 +29,9 @@ const PROMPT: &str = include_str!("manager_prompt.md");
 const ROOT_PROMPT: &str = include_str!("manager_prompt_root.md");
 const TASK_PROMPT: &str = include_str!("manager_prompt_task.md");
 const NOTES: &str = include_str!("manager_notes.md");
-// `spool` runs without asking, except for deleting a task and changing a setting.
-const SETTINGS: &str = r#"{"permissions":{"allow":["Bash(spool:*)"],"ask":["Bash(spool task delete:*)","Bash(spool settings task-dir:*)"]}}"#;
+// `spool` runs without asking, except for deleting a task and changing a setting or a
+// task's folder, which clears chats.
+const SETTINGS: &str = r#"{"permissions":{"allow":["Bash(spool:*)"],"ask":["Bash(spool task delete:*)","Bash(spool settings task-dir:*)","Bash(spool task dir:*)"]}}"#;
 const COMMAND_BUFFER: usize = 16;
 const SUMMARY_LENGTH: usize = 300;
 // A tool can return a whole file or a long log; the chat keeps the beginning.
