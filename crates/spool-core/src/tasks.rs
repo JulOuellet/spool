@@ -27,6 +27,8 @@ pub struct Task {
     pub status: Status,
     pub start_date: NaiveDate,
     pub due_date: Option<NaiveDate>,
+    /// The folder the task's work happens in, where its manager runs.
+    pub dir: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -38,6 +40,7 @@ pub struct NewTask {
     pub link: Option<String>,
     pub start_date: Option<NaiveDate>,
     pub due_date: Option<NaiveDate>,
+    pub dir: Option<String>,
 }
 
 #[derive(Clone)]
@@ -63,15 +66,22 @@ impl TaskService {
             return Err(Error::DueBeforeStart);
         }
 
-        let mut conn = self.pool.acquire().await?;
-        insert(&mut conn, reference, title, link, start_date, new.due_date)
+        let dir = non_blank(new.dir.as_deref());
+
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut task = insert(&mut tx, reference, title, link, start_date, new.due_date)
             .await
             .map_err(|err| match (&err, reference) {
                 (sqlx::Error::Database(db), Some(reference)) if db.is_unique_violation() => {
                     Error::DuplicateRef(reference.to_owned())
                 }
-                _ => err.into(),
-            })
+                _ => Error::from(err),
+            })?;
+        if dir.is_some() {
+            task = update_dir(&mut tx, task.id, dir).await?;
+        }
+        tx.commit().await?;
+        Ok(task)
     }
 
     pub async fn list(&self, include_archived: bool) -> Result<Vec<Task>> {
@@ -80,6 +90,21 @@ impl TaskService {
     }
 
     // In the methods below, `task` names a task by ref or by id.
+
+    pub async fn find(&self, task: &str) -> Result<Task> {
+        let mut conn = self.pool.acquire().await?;
+        let id = require_id(&mut conn, task).await?;
+        Ok(get(&mut conn, id).await?)
+    }
+
+    /// Sets or clears the task's folder. Whether it exists is the caller's concern.
+    pub async fn set_dir(&self, task: &str, dir: Option<&str>) -> Result<Task> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let id = require_id(&mut tx, task).await?;
+        let task = update_dir(&mut tx, id, non_blank(dir)).await?;
+        tx.commit().await?;
+        Ok(task)
+    }
 
     pub async fn set_status(&self, task: &str, status: Status) -> Result<Task> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -163,6 +188,21 @@ async fn update_due_date(
          WHERE id = ? RETURNING *",
     )
     .bind(due_date)
+    .bind(id)
+    .fetch_one(conn)
+    .await
+}
+
+async fn update_dir(
+    conn: &mut SqliteConnection,
+    id: TaskId,
+    dir: Option<&str>,
+) -> sqlx::Result<Task> {
+    sqlx::query_as(
+        "UPDATE tasks SET dir = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+         WHERE id = ? RETURNING *",
+    )
+    .bind(dir)
     .bind(id)
     .fetch_one(conn)
     .await
@@ -269,6 +309,25 @@ mod tests {
         let duplicate = insert(&mut conn, Some("DATA-123"), "second", None, start, None).await;
 
         assert!(duplicate.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_task_keeps_its_folder_until_it_is_cleared() {
+        let service = TaskService::new(crate::db::test_pool().await);
+        let new = NewTask {
+            dir: Some(" /home/me/export ".to_owned()),
+            ..titled("with a folder")
+        };
+
+        let task = service.create(new, day(2026, 12, 9)).await.unwrap();
+        assert_eq!(task.dir.as_deref(), Some("/home/me/export"));
+
+        let moved = service.set_dir("1", Some("/srv/export")).await.unwrap();
+        assert_eq!(moved.dir.as_deref(), Some("/srv/export"));
+        assert_eq!(service.find("1").await.unwrap().dir, moved.dir);
+
+        let cleared = service.set_dir("1", None).await.unwrap();
+        assert_eq!(cleared.dir, None);
     }
 
     fn titled(title: &str) -> NewTask {

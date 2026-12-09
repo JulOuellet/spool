@@ -1,11 +1,39 @@
 use chrono::{DateTime, Utc};
 use sqlx::{SqliteConnection, SqlitePool};
 
+use crate::tasks::TaskId;
 use crate::{Error, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, sqlx::Type)]
 #[sqlx(transparent)]
 pub struct MessageId(pub i64);
+
+/// Whose conversations: the root manager's, or one task's manager's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Scope {
+    Root,
+    Task(TaskId),
+}
+
+impl Scope {
+    pub fn task_id(self) -> Option<TaskId> {
+        match self {
+            Scope::Root => None,
+            Scope::Task(id) => Some(id),
+        }
+    }
+}
+
+/// One conversation with a manager.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct Session {
+    /// Chosen by the caller, so that it can be Claude Code's own session id.
+    pub id: String,
+    pub task_id: Option<TaskId>,
+    pub created_at: DateTime<Utc>,
+    /// Whether the manager has said or done anything in it yet.
+    pub has_replies: bool,
+}
 
 // Must match the CHECK constraint on chat_messages.role.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type)]
@@ -20,7 +48,6 @@ pub enum Role {
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct Message {
     pub id: MessageId,
-    /// The Claude Code conversation the message belongs to.
     pub session_id: String,
     pub role: Role,
     pub body: String,
@@ -37,6 +64,25 @@ impl ChatService {
         Self { pool }
     }
 
+    /// Starts a new conversation, which becomes the scope's current one.
+    pub async fn start_session(&self, scope: Scope, id: &str) -> Result<Session> {
+        let mut conn = self.pool.acquire().await?;
+        insert_session(&mut conn, id, scope.task_id())
+            .await
+            .map_err(|err| match (&err, scope) {
+                (sqlx::Error::Database(db), Scope::Task(task)) if db.is_foreign_key_violation() => {
+                    Error::TaskNotFound(task.0.to_string())
+                }
+                _ => err.into(),
+            })
+    }
+
+    /// The scope's most recent conversation, if it has had one.
+    pub async fn current_session(&self, scope: Scope) -> Result<Option<Session>> {
+        let mut conn = self.pool.acquire().await?;
+        Ok(find_current_session(&mut conn, scope.task_id()).await?)
+    }
+
     pub async fn append(&self, session_id: &str, role: Role, body: &str) -> Result<Message> {
         let body = body.trim();
         if body.is_empty() {
@@ -51,12 +97,37 @@ impl ChatService {
         let mut conn = self.pool.acquire().await?;
         Ok(list_by_id(&mut conn, session_id).await?)
     }
+}
 
-    /// The conversation that was last written to, if there has been one.
-    pub async fn latest_session(&self) -> Result<Option<String>> {
-        let mut conn = self.pool.acquire().await?;
-        Ok(find_latest_session(&mut conn).await?)
-    }
+async fn insert_session(
+    conn: &mut SqliteConnection,
+    id: &str,
+    task_id: Option<TaskId>,
+) -> sqlx::Result<Session> {
+    sqlx::query_as(
+        "INSERT INTO chat_sessions (id, task_id) VALUES (?, ?) \
+         RETURNING id, task_id, created_at, false AS has_replies",
+    )
+    .bind(id)
+    .bind(task_id)
+    .fetch_one(conn)
+    .await
+}
+
+async fn find_current_session(
+    conn: &mut SqliteConnection,
+    task_id: Option<TaskId>,
+) -> sqlx::Result<Option<Session>> {
+    // `IS` also matches when both sides are null, which `=` does not.
+    sqlx::query_as(
+        "SELECT id, task_id, created_at, \
+         EXISTS (SELECT 1 FROM chat_messages WHERE session_id = chat_sessions.id AND role != 'user') \
+         AS has_replies \
+         FROM chat_sessions WHERE task_id IS ? ORDER BY rowid DESC LIMIT 1",
+    )
+    .bind(task_id)
+    .fetch_optional(conn)
+    .await
 }
 
 async fn insert(
@@ -82,23 +153,35 @@ async fn list_by_id(conn: &mut SqliteConnection, session_id: &str) -> sqlx::Resu
         .await
 }
 
-async fn find_latest_session(conn: &mut SqliteConnection) -> sqlx::Result<Option<String>> {
-    sqlx::query_scalar("SELECT session_id FROM chat_messages ORDER BY id DESC LIMIT 1")
-        .fetch_optional(conn)
-        .await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tasks::{NewTask, TaskService};
 
-    async fn service() -> ChatService {
-        ChatService::new(crate::db::test_pool().await)
+    async fn services() -> (ChatService, TaskService) {
+        let pool = crate::db::test_pool().await;
+        (ChatService::new(pool.clone()), TaskService::new(pool))
+    }
+
+    async fn task(tasks: &TaskService, title: &str) -> TaskId {
+        let new = NewTask {
+            title: title.to_owned(),
+            ..NewTask::default()
+        };
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 9).unwrap();
+        tasks.create(new, today).await.unwrap().id
+    }
+
+    async fn current_id(chat: &ChatService, scope: Scope) -> Option<String> {
+        let session = chat.current_session(scope).await.unwrap();
+        session.map(|session| session.id)
     }
 
     #[tokio::test]
     async fn history_returns_one_conversation_oldest_first() {
-        let chat = service().await;
+        let (chat, _) = services().await;
+        chat.start_session(Scope::Root, "a").await.unwrap();
+        chat.start_session(Scope::Root, "b").await.unwrap();
         chat.append("a", Role::User, "what is next?").await.unwrap();
         chat.append("b", Role::User, "another conversation")
             .await
@@ -117,7 +200,8 @@ mod tests {
 
     #[tokio::test]
     async fn append_trims_the_body_and_rejects_an_empty_one() {
-        let chat = service().await;
+        let (chat, _) = services().await;
+        chat.start_session(Scope::Root, "a").await.unwrap();
 
         let message = chat.append("a", Role::User, "  hello \n").await.unwrap();
         let empty = chat.append("a", Role::User, "  \n").await;
@@ -127,14 +211,50 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn latest_session_is_the_one_last_written_to() {
-        let chat = service().await;
-        assert_eq!(chat.latest_session().await.unwrap(), None);
+    async fn each_scope_has_its_own_current_session() {
+        let (chat, tasks) = services().await;
+        let export = Scope::Task(task(&tasks, "export").await);
+        let billing = Scope::Task(task(&tasks, "billing").await);
+        assert!(chat.current_session(Scope::Root).await.unwrap().is_none());
 
-        chat.append("a", Role::User, "first").await.unwrap();
-        chat.append("b", Role::User, "second").await.unwrap();
-        chat.append("a", Role::User, "third").await.unwrap();
+        chat.start_session(Scope::Root, "root-1").await.unwrap();
+        chat.start_session(export, "export-1").await.unwrap();
+        chat.start_session(Scope::Root, "root-2").await.unwrap();
 
-        assert_eq!(chat.latest_session().await.unwrap().as_deref(), Some("a"));
+        assert_eq!(
+            current_id(&chat, Scope::Root).await.as_deref(),
+            Some("root-2")
+        );
+        assert_eq!(current_id(&chat, export).await.as_deref(), Some("export-1"));
+        assert_eq!(current_id(&chat, billing).await, None);
+    }
+
+    #[tokio::test]
+    async fn a_session_has_replies_once_the_manager_has_answered() {
+        let (chat, _) = services().await;
+        chat.start_session(Scope::Root, "a").await.unwrap();
+        chat.append("a", Role::User, "hello").await.unwrap();
+        let asked = chat.current_session(Scope::Root).await.unwrap().unwrap();
+
+        chat.append("a", Role::Manager, "hi").await.unwrap();
+        let answered = chat.current_session(Scope::Root).await.unwrap().unwrap();
+
+        assert!(!asked.has_replies);
+        assert!(answered.has_replies);
+    }
+
+    #[tokio::test]
+    async fn sessions_need_an_existing_task_and_go_with_it() {
+        let (chat, tasks) = services().await;
+        let missing = chat.start_session(Scope::Task(TaskId(42)), "x").await;
+        assert!(matches!(missing, Err(Error::TaskNotFound(_))));
+
+        let export = Scope::Task(task(&tasks, "export").await);
+        chat.start_session(export, "export-1").await.unwrap();
+        chat.append("export-1", Role::User, "hello").await.unwrap();
+        tasks.delete("1").await.unwrap();
+
+        assert!(chat.current_session(export).await.unwrap().is_none());
+        assert!(chat.history("export-1").await.unwrap().is_empty());
     }
 }
