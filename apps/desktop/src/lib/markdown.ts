@@ -19,3 +19,18 @@ export function renderMarkdown(text: string): string {
   // No images: they would be fetched from wherever the text points.
   return DOMPurify.sanitize(html, { FORBID_TAGS: ['img'] })
 }
+
+const REMEMBERED = 1000
+const rendered = new Map<string, string>()
+
+// The same, for text that will be asked for again, such as the messages of a conversation
+// each time it is reloaded.
+export function renderMarkdownOnce(text: string): string {
+  let html = rendered.get(text)
+  if (html === undefined) {
+    if (rendered.size >= REMEMBERED) rendered.clear()
+    html = renderMarkdown(text)
+    rendered.set(text, html)
+  }
+  return html
+}

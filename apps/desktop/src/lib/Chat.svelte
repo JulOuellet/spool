@@ -13,7 +13,7 @@
     type ChatSize,
   } from './chat.svelte'
   import type { ChatMessage } from './api'
-  import { renderMarkdown } from './markdown'
+  import { renderMarkdown, renderMarkdownOnce } from './markdown'
   import Terminal from './Terminal.svelte'
   import ToolCall from './ToolCall.svelte'
 
@@ -197,7 +197,7 @@
             {/each}
           </div>
         {:else if entry.message.role === 'manager'}
-          <div class="message markdown">{@html renderMarkdown(entry.message.body)}</div>
+          <div class="message markdown">{@html renderMarkdownOnce(entry.message.body)}</div>
         {:else}
           <div class="message user">{entry.message.body}</div>
         {/if}
