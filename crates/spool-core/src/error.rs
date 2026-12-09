@@ -1,5 +1,7 @@
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("message must not be empty")]
+    EmptyMessage,
     #[error("title must not be empty")]
     EmptyTitle,
     #[error("due date is before start date")]

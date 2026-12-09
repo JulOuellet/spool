@@ -13,7 +13,8 @@ impl From<spool_core::Error> for ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         match self.0 {
-            err @ (spool_core::Error::EmptyTitle
+            err @ (spool_core::Error::EmptyMessage
+            | spool_core::Error::EmptyTitle
             | spool_core::Error::DueBeforeStart
             | spool_core::Error::SelfDependency
             | spool_core::Error::DependencyAcrossTasks
