@@ -17,7 +17,8 @@ impl IntoResponse for ApiError {
             | spool_core::Error::DueBeforeStart
             | spool_core::Error::SelfDependency
             | spool_core::Error::DependencyAcrossTasks
-            | spool_core::Error::DependencyCycle) => {
+            | spool_core::Error::DependencyCycle
+            | spool_core::Error::NotQueued(_)) => {
                 (StatusCode::BAD_REQUEST, err.to_string()).into_response()
             }
             err @ spool_core::Error::DuplicateRef(_) => {

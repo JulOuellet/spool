@@ -1,11 +1,27 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CreateItem {
     pub title: String,
     /// The ref or id of the task the item belongs to.
     pub task: Option<String>,
+    /// Whether to queue the item. When absent, only items without a task are queued.
+    pub queue: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Enqueue {
+    /// Why the item needs attention.
+    pub note: Option<String>,
+    /// Position counted from 1; the end of the queue when absent.
+    pub position: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct MoveInQueue {
+    /// Position counted from 1.
+    pub position: usize,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -34,7 +50,9 @@ pub struct ItemView {
     pub task_id: Option<i64>,
     pub title: String,
     pub status: Status,
-    pub queue_pos: i64,
+    /// Position in the queue, from 1; `null` when the item is not queued.
+    pub queue_pos: Option<i64>,
+    pub queue_note: Option<String>,
     /// Ids of the items that must be finished before this one.
     pub depends_on: Vec<i64>,
     pub created_at: DateTime<Utc>,
@@ -53,6 +71,7 @@ mod tests {
             "title": "review PR",
             "status": "in_progress",
             "queue_pos": 3,
+            "queue_note": "v1 or v2 schema?",
             "depends_on": [4, 5],
             "created_at": "2026-12-08T19:22:17.856Z",
             "updated_at": "2026-12-08T19:22:17.856Z"

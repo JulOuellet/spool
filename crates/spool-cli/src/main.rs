@@ -3,7 +3,9 @@ use chrono::NaiveDate;
 use clap::{Parser, Subcommand};
 use reqwest::Url;
 use reqwest::blocking::{Client, RequestBuilder, Response};
-use spool_api::items::{AddDependency, CreateItem, ItemView, SetStatus as SetItemStatus, Status};
+use spool_api::items::{
+    AddDependency, CreateItem, Enqueue, ItemView, SetStatus as SetItemStatus, Status,
+};
 use spool_api::tasks::{self, CreateTask, ListTasks, SetDueDate, SetStatus, TaskView};
 
 const DEFAULT_ADDR: &str = "127.0.0.1:7878";
@@ -21,7 +23,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Add an item to the end of the queue
+    /// Add an item; without a task it goes to the end of the queue
     Add {
         /// The item's title; quotes are optional
         #[arg(required = true)]
@@ -29,12 +31,32 @@ enum Command {
         /// The task the item belongs to, by ref or id
         #[arg(long)]
         task: Option<String>,
+        /// Also queue an item that belongs to a task
+        #[arg(long)]
+        queue: bool,
     },
-    /// Show the queue
+    /// Show every item
+    List,
+    /// Show the queue: the items that need attention, in order
     Queue,
+    /// Put an item in the queue, or change the note of a queued item
+    Enqueue {
+        id: i64,
+        /// Why the item needs attention
+        #[arg(long)]
+        note: Option<String>,
+        /// Put it first instead of last
+        #[arg(long, conflicts_with = "at")]
+        front: bool,
+        /// Put it at this position, counted from 1
+        #[arg(long)]
+        at: Option<usize>,
+    },
+    /// Take an item out of the queue once it has been dealt with
+    Handled { id: i64 },
     /// Mark an item as in progress
     Start { id: i64 },
-    /// Mark an item as done; it stays in the queue until removed
+    /// Mark an item as done; it leaves the queue
     Done { id: i64 },
     /// Mark an item as blocked
     Block { id: i64 },
@@ -113,10 +135,11 @@ fn main() -> anyhow::Result<()> {
     let client = Client::new();
 
     match cli.command {
-        Command::Add { title, task } => {
+        Command::Add { title, task, queue } => {
             let body = CreateItem {
                 title: title.join(" "),
                 task,
+                queue: queue.then_some(true),
             };
             let response = send(client.post(&items_url).json(&body), &addr)?;
 
@@ -124,21 +147,68 @@ fn main() -> anyhow::Result<()> {
                 println!("{}", response.text()?);
             } else {
                 let item: ItemView = response.json()?;
-                println!(
-                    "Added #{} at position {}: {}",
-                    item.id, item.queue_pos, item.title
-                );
+                match item.queue_pos {
+                    Some(position) => println!(
+                        "Added #{} at position {position} of the queue: {}",
+                        item.id, item.title
+                    ),
+                    None => println!("Added #{}: {}", item.id, item.title),
+                }
             }
         }
-        Command::Queue => {
+        Command::List | Command::Queue => {
+            let queue_only = matches!(cli.command, Command::Queue);
             let response = send(client.get(&items_url), &addr)?;
 
-            if cli.json {
+            if cli.json && queue_only {
+                let queue = send(client.get(format!("http://{addr}/queue")), &addr)?;
+                println!("{}", queue.text()?);
+            } else if cli.json {
                 println!("{}", response.text()?);
             } else {
                 let items: Vec<ItemView> = response.json()?;
                 let tasks: Vec<TaskView> = send(client.get(&tasks_url), &addr)?.json()?;
-                print_queue(&items, &tasks);
+                if queue_only {
+                    print_queue(&items, &tasks);
+                } else {
+                    print_items(&items, &tasks);
+                }
+            }
+        }
+        Command::Enqueue {
+            id,
+            note,
+            front,
+            at,
+        } => {
+            let body = Enqueue {
+                note,
+                position: if front { Some(1) } else { at },
+            };
+            let url = format!("http://{addr}/queue/{id}");
+            let response = send(client.put(url).json(&body), &addr)?;
+
+            if cli.json {
+                println!("{}", response.text()?);
+            } else {
+                let item: ItemView = response.json()?;
+                println!(
+                    "#{} is at position {} of the queue: {}",
+                    item.id,
+                    item.queue_pos.unwrap_or_default(),
+                    item.title
+                );
+            }
+        }
+        Command::Handled { id } => {
+            let url = format!("http://{addr}/queue/{id}");
+            let response = send(client.delete(url), &addr)?;
+
+            if cli.json {
+                println!("{}", response.text()?);
+            } else {
+                let item: ItemView = response.json()?;
+                println!("#{} is out of the queue: {}", item.id, item.title);
             }
         }
         Command::Start { id } => set_item_status(&client, &addr, id, Status::InProgress, cli.json)?,
@@ -317,26 +387,63 @@ fn send(request: RequestBuilder, addr: &str) -> anyhow::Result<Response> {
     bail!("spoold refused the request ({status}): {message}")
 }
 
-fn print_queue(items: &[ItemView], tasks: &[TaskView]) {
+fn print_items(items: &[ItemView], tasks: &[TaskView]) {
     if items.is_empty() {
-        println!("The queue is empty.");
+        println!("There are no items.");
         return;
     }
 
     for item in items {
-        let waiting = waiting_on(item, items);
-        let note = if waiting.is_empty() || item.status == Status::Done {
-            String::new()
-        } else {
-            format!("  (waiting on {waiting})")
+        let queued = match item.queue_pos {
+            Some(position) => format!("queue {position}"),
+            None => String::new(),
         };
         println!(
-            "{:>4}  {:<11}  {:<10}  {}{note}",
+            "{:>4}  {:<11}  {:<10}  {:<8}  {}{}",
             item.id,
             status_label(item.status),
             task_label(item.task_id, tasks),
-            item.title
+            queued,
+            item.title,
+            waiting_note(item, items)
         );
+    }
+}
+
+fn print_queue(items: &[ItemView], tasks: &[TaskView]) {
+    let mut queue: Vec<&ItemView> = items
+        .iter()
+        .filter(|item| item.queue_pos.is_some())
+        .collect();
+    queue.sort_by_key(|item| item.queue_pos);
+
+    if queue.is_empty() {
+        println!("The queue is empty.");
+        return;
+    }
+
+    for item in queue {
+        println!(
+            "{:>2}.  #{:<4}  {:<11}  {:<10}  {}{}",
+            item.queue_pos.unwrap_or_default(),
+            item.id,
+            status_label(item.status),
+            task_label(item.task_id, tasks),
+            item.title,
+            waiting_note(item, items)
+        );
+        if let Some(note) = &item.queue_note {
+            println!("       > {note}");
+        }
+    }
+}
+
+fn waiting_note(item: &ItemView, all: &[ItemView]) -> String {
+    let waiting = waiting_on(item, all);
+    if waiting.is_empty() || item.status == Status::Done {
+        String::new()
+    } else {
+        format!("  (waiting on {waiting})")
     }
 }
 

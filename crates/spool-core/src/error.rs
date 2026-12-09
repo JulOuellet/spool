@@ -16,6 +16,8 @@ pub enum Error {
     DependencyAcrossTasks,
     #[error("that dependency would create a loop")]
     DependencyCycle,
+    #[error("item {0} is not in the queue")]
+    NotQueued(i64),
     #[error("database error")]
     Database(#[from] sqlx::Error),
 }

@@ -75,9 +75,15 @@ Conventions:
   `NaiveDate` in Rust. Core has no clock: callers pass today's local date.
 - Colours are a frontend concern, derived from the task id.
 - Item statuses: `todo`, `in_progress`, `blocked`, `done`.
-- One main queue ordered by `queue_pos`; position is the priority. A paused
-  item keeps its position. Done items stay visible until removed by hand.
-- Agents may insert an item at a position but may not reorder existing items.
+- The queue is an inbox of items that need the user's attention, one row per
+  queued item in `queue_entries` (position counted from 1, optional note saying
+  why). Status and queue membership are independent.
+- Items with a task are created outside the queue; items without one go to its
+  end. Queueing is explicit, "handled" takes an item out and leaves its status
+  alone, and a done item leaves the queue.
+- Agents may queue an item at the end, the front or a position, but may not
+  reorder existing entries; reordering is done by the user in the app, so the
+  CLI has no move command.
 - Several items can be in progress at once (agents work in parallel). The
   queue is what needs the user's attention, handled one at a time.
 - An item may depend on other items of the same task only. Loops are refused.

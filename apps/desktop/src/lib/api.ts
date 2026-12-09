@@ -7,7 +7,8 @@ export interface Item {
   task_id: number | null
   title: string
   status: Status
-  queue_pos: number
+  queue_pos: number | null
+  queue_note: string | null
   depends_on: number[]
   created_at: string
   updated_at: string
