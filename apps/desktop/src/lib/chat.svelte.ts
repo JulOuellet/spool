@@ -1,4 +1,5 @@
-// The conversation with the manager, kept current through spoold's event stream.
+// The conversation with the root manager, kept current through spoold's event stream.
+// Task managers' conversations are not shown yet, so their events are ignored.
 
 import { api, type Approval, type ChatMessage } from './api'
 
@@ -14,7 +15,8 @@ export const chat = $state({
   open: true,
 })
 
-export async function refreshChat() {
+export async function refreshChat(taskId: number | null) {
+  if (taskId !== null) return
   try {
     Object.assign(chat, await api.chat())
   } catch {
@@ -22,8 +24,8 @@ export async function refreshChat() {
   }
 }
 
-export function appendDraft(text: string) {
-  chat.draft += text
+export function appendDraft(taskId: number | null, text: string) {
+  if (taskId === null) chat.draft += text
 }
 
 async function send(request: Promise<unknown>) {

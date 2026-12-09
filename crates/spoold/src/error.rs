@@ -2,36 +2,63 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use tracing::error;
 
-pub struct ApiError(spool_core::Error);
+use crate::manager::Refusal;
+
+pub enum ApiError {
+    Core(spool_core::Error),
+    /// A manager turned the request down.
+    Refused(Refusal),
+    BadRequest(String),
+}
 
 impl From<spool_core::Error> for ApiError {
     fn from(err: spool_core::Error) -> Self {
-        Self(err)
+        Self::Core(err)
+    }
+}
+
+impl From<Refusal> for ApiError {
+    fn from(refusal: Refusal) -> Self {
+        Self::Refused(refusal)
     }
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        match self.0 {
-            err @ (spool_core::Error::EmptyMessage
-            | spool_core::Error::EmptyTitle
-            | spool_core::Error::DueBeforeStart
-            | spool_core::Error::SelfDependency
-            | spool_core::Error::DependencyAcrossTasks
-            | spool_core::Error::DependencyCycle
-            | spool_core::Error::NotQueued(_)) => {
-                (StatusCode::BAD_REQUEST, err.to_string()).into_response()
+        match self {
+            Self::Core(err) => core_response(err),
+            Self::Refused(Refusal::EmptyMessage) => {
+                (StatusCode::BAD_REQUEST, "message must not be empty").into_response()
             }
-            err @ spool_core::Error::DuplicateRef(_) => {
-                (StatusCode::CONFLICT, err.to_string()).into_response()
+            Self::Refused(Refusal::Busy) => {
+                (StatusCode::CONFLICT, "the manager is still working").into_response()
             }
-            err @ (spool_core::Error::TaskNotFound(_) | spool_core::Error::ItemNotFound(_)) => {
-                (StatusCode::NOT_FOUND, err.to_string()).into_response()
+            Self::Refused(Refusal::NothingToAnswer) => {
+                (StatusCode::CONFLICT, "the manager is not asking anything").into_response()
             }
-            spool_core::Error::Database(err) => {
-                error!(%err, "database error");
-                (StatusCode::INTERNAL_SERVER_ERROR, "internal error").into_response()
-            }
+            Self::BadRequest(message) => (StatusCode::BAD_REQUEST, message).into_response(),
+        }
+    }
+}
+
+fn core_response(err: spool_core::Error) -> Response {
+    use spool_core::Error;
+
+    match err {
+        err @ (Error::EmptyMessage
+        | Error::EmptyTitle
+        | Error::DueBeforeStart
+        | Error::SelfDependency
+        | Error::DependencyAcrossTasks
+        | Error::DependencyCycle
+        | Error::NotQueued(_)) => (StatusCode::BAD_REQUEST, err.to_string()).into_response(),
+        err @ Error::DuplicateRef(_) => (StatusCode::CONFLICT, err.to_string()).into_response(),
+        err @ (Error::TaskNotFound(_) | Error::ItemNotFound(_)) => {
+            (StatusCode::NOT_FOUND, err.to_string()).into_response()
+        }
+        Error::Database(err) => {
+            error!(%err, "database error");
+            (StatusCode::INTERNAL_SERVER_ERROR, "internal error").into_response()
         }
     }
 }

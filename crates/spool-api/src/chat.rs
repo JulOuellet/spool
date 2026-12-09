@@ -1,6 +1,13 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+/// Query parameters of the chat routes: which manager is meant.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ChatScope {
+    /// The ref or id of a task, for that task's manager. Absent for the root manager.
+    pub task: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SendMessage {
     pub body: String,
@@ -48,8 +55,16 @@ pub struct ChatView {
     pub error: Option<String>,
 }
 
+/// Payload of the `chat_changed` event: whose conversation changed.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct ChatChanged {
+    /// The task whose manager it is; `null` for the root manager.
+    pub task_id: Option<i64>,
+}
+
 /// Payload of the `chat_delta` event: the next piece of the reply being written.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatDelta {
+    pub task_id: Option<i64>,
     pub text: String,
 }

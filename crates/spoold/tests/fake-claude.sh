@@ -18,6 +18,10 @@ while IFS= read -r line; do
     *crash*)
         exit 1
         ;;
+    *where*)
+        echo '{"type":"assistant","message":{"content":[{"type":"text","text":"In '"$PWD"'"}]}}'
+        echo '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+        ;;
     *)
         echo '{"type":"system","subtype":"init","session_id":"x"}'
         echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"On "}}}'

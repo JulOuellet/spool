@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use events::Events;
 use http::AppState;
-use manager::Manager;
+use manager::Managers;
 use spool_core::chat::ChatService;
 use spool_core::db;
 use spool_core::items::ItemService;
@@ -44,18 +44,18 @@ async fn main() -> anyhow::Result<()> {
         dir: manager_dir(&db_path),
         spool_addr: addr.to_string(),
     };
-    let manager = Manager::start(
+    let tasks = TaskService::new(pool.clone());
+    let managers = Managers::new(
         manager_config,
         ChatService::new(pool.clone()),
+        tasks.clone(),
         events.clone(),
-    )
-    .await
-    .context("failed to start the manager")?;
+    );
     let state = AppState {
         items: ItemService::new(pool.clone()),
-        tasks: TaskService::new(pool.clone()),
+        tasks,
         events: events.clone(),
-        manager,
+        managers,
     };
 
     axum::serve(listener, http::router(state))

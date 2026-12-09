@@ -38,29 +38,40 @@ A layer in `spoold/src/http.rs` emits `board_changed` after every successful
 `POST`, `PUT` or `DELETE`, so new routes need no extra code; clients refetch
 on it. Requests stay plain HTTP in the other direction.
 
-## The manager
+## Managers
 
-The manager is a Claude Code process that spoold keeps running
-(`spoold/src/manager.rs`) and that the user chats with in the app.
+Managers are Claude Code processes that spoold keeps running
+(`spoold/src/manager.rs`) and that the user chats with in the app. There is one
+root manager for the whole board and one manager per task; a chat's scope is
+`Scope::Root` or `Scope::Task(id)`.
 
+- A task manager does the task's work, through one subagent per item. Items
+  have no session of their own. The board is the shared memory: managers and
+  subagents record progress with `spool`, and the root manager learns how a
+  task is going by reading the board (it cannot message task managers yet).
 - spoold starts `claude` in its streaming JSON mode (one JSON document per line
-  on stdin and stdout) when the first message is sent, in its own folder: the
-  `manager` folder next to the database, or `SPOOL_MANAGER_DIR`. `SPOOL_CLAUDE`
-  names another executable; tests use `spoold/tests/fake-claude.sh`.
-- A background task owns the process. Routes talk to it through the `Manager`
-  handle, which sends commands over a channel and reads shared state.
-- The manager acts by running the `spool` CLI like any other agent. `spool`
-  commands run without asking, except `spool task delete`; anything else that
-  Claude Code would ask about becomes an approval the user answers in the app.
-- Its instructions have two layers: `spoold/src/manager_prompt.md`, passed at
-  every start, and a `CLAUDE.md` in its folder that belongs to the user and is
-  created once.
-- Finished messages are stored in `chat_messages` (user, manager, tool). One
-  conversation is current: the one last written to. Clients read it with
-  `GET /chat`, refetch on the `chat_changed` event, and get the reply as it is
-  written through `chat_delta` events.
-- Routes: `POST /chat/messages`, `POST /chat/approval`,
-  `POST /chat/conversations` (start a new one).
+  on stdin and stdout) when a manager is first sent a message. The root manager
+  runs in the `manager` folder next to the database (or `SPOOL_MANAGER_DIR`); a
+  task manager runs in the task's `dir`, or in `manager/tasks/<id>` when the
+  task has none. `SPOOL_CLAUDE` names another executable; tests use
+  `spoold/tests/fake-claude.sh`.
+- `Managers` holds the started managers by scope. Each has a background task
+  that owns its process; routes talk to it through a `Manager` handle, which
+  sends commands over a channel and reads shared state.
+- Permissions: Claude Code's auto mode (it asks only about what it judges
+  risky), plus two rules: `spool` commands never ask, except
+  `spool task delete`, which always does. A question becomes an approval the
+  user answers in the app.
+- Instructions: `manager_prompt.md` (shared) plus `manager_prompt_root.md` or
+  `manager_prompt_task.md`, passed at every start. The root manager's folder
+  also has a `CLAUDE.md` that belongs to the user and is created once.
+- `chat_sessions` records each conversation and its scope; the newest one of a
+  scope is its current one. Finished messages are stored in `chat_messages`
+  (user, manager, tool).
+- Routes, all taking `?task=<ref or id>` for a task's manager: `GET /chat`,
+  `POST /chat/messages`, `POST /chat/approval`, `POST /chat/conversations`
+  (start a new one). The `chat_changed` and `chat_delta` events carry
+  `task_id` (`null` for the root manager).
 
 ## Domain layout
 
@@ -104,6 +115,8 @@ Conventions:
   The Rust field is `reference` because `ref` is a keyword.
 - Dates without a time (`start_date`, `due_date`) are `YYYY-MM-DD` text and
   `NaiveDate` in Rust. Core has no clock: callers pass today's local date.
+- A task may have a `dir`: the folder its work happens in, an absolute path.
+  spoold checks that it exists; core only stores it.
 - Colours are a frontend concern, derived from the task id.
 - Item statuses: `todo`, `in_progress`, `blocked`, `done`.
 - The queue is an inbox of items that need the user's attention, one row per

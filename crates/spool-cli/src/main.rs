@@ -1,3 +1,5 @@
+use std::path::{Path, PathBuf};
+
 use anyhow::{Context, anyhow, bail};
 use chrono::NaiveDate;
 use clap::{Parser, Subcommand};
@@ -6,7 +8,7 @@ use reqwest::blocking::{Client, RequestBuilder, Response};
 use spool_api::items::{
     AddDependency, CreateItem, Enqueue, ItemView, SetStatus as SetItemStatus, Status,
 };
-use spool_api::tasks::{self, CreateTask, ListTasks, SetDueDate, SetStatus, TaskView};
+use spool_api::tasks::{self, CreateTask, ListTasks, SetDir, SetDueDate, SetStatus, TaskView};
 
 const DEFAULT_ADDR: &str = "127.0.0.1:7878";
 
@@ -100,6 +102,9 @@ enum TaskCommand {
         /// Due date as YYYY-MM-DD
         #[arg(long)]
         due: Option<NaiveDate>,
+        /// The folder the task's work happens in, where its manager runs
+        #[arg(long)]
+        dir: Option<PathBuf>,
     },
     /// List tasks
     List {
@@ -120,6 +125,16 @@ enum TaskCommand {
         #[arg(required_unless_present = "clear", conflicts_with = "clear")]
         date: Option<NaiveDate>,
         /// Remove the due date
+        #[arg(long)]
+        clear: bool,
+    },
+    /// Set or clear the folder a task's work happens in
+    Dir {
+        task: String,
+        /// The folder; a relative path is taken from the current folder
+        #[arg(required_unless_present = "clear", conflicts_with = "clear")]
+        dir: Option<PathBuf>,
+        /// Remove the folder
         #[arg(long)]
         clear: bool,
     },
@@ -290,8 +305,10 @@ fn run_task(command: TaskCommand, client: &Client, addr: &str, json: bool) -> an
             link,
             start,
             due,
+            dir,
         } => {
             let body = CreateTask {
+                dir: dir.as_deref().map(absolute).transpose()?,
                 title: title.join(" "),
                 reference,
                 link,
@@ -334,6 +351,18 @@ fn run_task(command: TaskCommand, client: &Client, addr: &str, json: bool) -> an
             };
             (send(client.put(url).json(&body), addr)?, verb)
         }
+        TaskCommand::Dir { task, dir, .. } => {
+            let url = task_url(addr, &task, Some("dir"))?;
+            let body = SetDir {
+                dir: dir.as_deref().map(absolute).transpose()?,
+            };
+            let verb = if body.dir.is_some() {
+                "Set the folder of"
+            } else {
+                "Cleared the folder of"
+            };
+            (send(client.put(url).json(&body), addr)?, verb)
+        }
         TaskCommand::Delete { task } => {
             send(client.delete(task_url(addr, &task, None)?), addr)?;
             if !json {
@@ -350,6 +379,13 @@ fn run_task(command: TaskCommand, client: &Client, addr: &str, json: bool) -> an
         println!("{verb} task #{}: {}", task.id, task.title);
     }
     Ok(())
+}
+
+// spoold may run in another folder, so it is always given the full path.
+fn absolute(dir: &Path) -> anyhow::Result<String> {
+    let path =
+        std::path::absolute(dir).with_context(|| format!("cannot resolve {}", dir.display()))?;
+    Ok(path.to_string_lossy().into_owned())
 }
 
 fn set_status(

@@ -26,6 +26,8 @@ export interface TaskView {
   status: TaskStatus
   start_date: string
   due_date: string | null
+  // The folder the task's work happens in.
+  dir: string | null
   created_at: string
   updated_at: string
 }
@@ -69,6 +71,7 @@ export interface NewTask {
   link: string | null
   start_date: string | null
   due_date: string | null
+  dir: string | null
 }
 
 export const api = {
@@ -102,9 +105,10 @@ export const api = {
 
 export interface StreamHandlers {
   onBoard: () => void
-  onChat: () => void
-  // The next piece of the reply the manager is writing.
-  onDelta: (text: string) => void
+  // `taskId` says whose conversation it is: a task's manager, or the root manager for null.
+  onChat: (taskId: number | null) => void
+  // The next piece of the reply a manager is writing.
+  onDelta: (taskId: number | null, text: string) => void
   onDown: () => void
 }
 
@@ -114,11 +118,14 @@ export function subscribe(handlers: StreamHandlers): () => void {
   const source = new EventSource(BASE_URL + '/events')
   source.addEventListener('open', () => {
     handlers.onBoard()
-    handlers.onChat()
+    handlers.onChat(null)
   })
   source.addEventListener('board_changed', handlers.onBoard)
-  source.addEventListener('chat_changed', handlers.onChat)
-  source.addEventListener('chat_delta', (event) => handlers.onDelta(JSON.parse(event.data).text))
+  source.addEventListener('chat_changed', (event) => handlers.onChat(JSON.parse(event.data).task_id))
+  source.addEventListener('chat_delta', (event) => {
+    const { task_id, text } = JSON.parse(event.data)
+    handlers.onDelta(task_id, text)
+  })
   source.addEventListener('error', handlers.onDown)
   return () => source.close()
 }

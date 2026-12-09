@@ -9,6 +9,14 @@ pub struct CreateTask {
     pub link: Option<String>,
     pub start_date: Option<NaiveDate>,
     pub due_date: Option<NaiveDate>,
+    /// The folder the task's work happens in. Must be an absolute path.
+    pub dir: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetDir {
+    /// `null` clears the folder.
+    pub dir: Option<String>,
 }
 
 /// Query parameters of the task list.
@@ -47,6 +55,7 @@ pub struct TaskView {
     pub status: Status,
     pub start_date: NaiveDate,
     pub due_date: Option<NaiveDate>,
+    pub dir: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

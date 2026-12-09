@@ -3,11 +3,13 @@ use axum::http::StatusCode;
 use axum::routing::{delete, get, put};
 use axum::{Json, Router};
 use chrono::Local;
-use spool_api::tasks::{CreateTask, ListTasks, SetDueDate, SetStatus, Status, TaskView};
+use spool_api::tasks::{CreateTask, ListTasks, SetDir, SetDueDate, SetStatus, Status, TaskView};
+use spool_core::chat::Scope;
 use spool_core::tasks::{self as core, NewTask, TaskService};
 
 use crate::error::ApiError;
 use crate::http::AppState;
+use crate::manager::Managers;
 
 pub fn router() -> Router<AppState> {
     // `{task}` is a ref or an id.
@@ -16,13 +18,16 @@ pub fn router() -> Router<AppState> {
         .route("/tasks/{task}", delete(remove))
         .route("/tasks/{task}/status", put(set_status))
         .route("/tasks/{task}/due-date", put(set_due_date))
+        .route("/tasks/{task}/dir", put(set_dir))
 }
 
 async fn create(
     State(tasks): State<TaskService>,
     Json(body): Json<CreateTask>,
 ) -> Result<(StatusCode, Json<TaskView>), ApiError> {
+    check_dir(body.dir.as_deref())?;
     let new = NewTask {
+        dir: body.dir,
         title: body.title,
         reference: body.reference,
         link: body.link,
@@ -61,10 +66,39 @@ async fn set_due_date(
 
 async fn remove(
     State(tasks): State<TaskService>,
+    State(managers): State<Managers>,
     Path(task): Path<String>,
 ) -> Result<StatusCode, ApiError> {
+    let id = tasks.find(&task).await?.id;
     tasks.delete(&task).await?;
+    // The task's conversations went with it, so its manager has nothing left to do.
+    managers.stop(Scope::Task(id)).await;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn set_dir(
+    State(tasks): State<TaskService>,
+    Path(task): Path<String>,
+    Json(body): Json<SetDir>,
+) -> Result<Json<TaskView>, ApiError> {
+    check_dir(body.dir.as_deref())?;
+    let task = tasks.set_dir(&task, body.dir.as_deref()).await?;
+    Ok(Json(task_view(task)))
+}
+
+// A task's manager is started in its folder, so the folder has to be there.
+fn check_dir(dir: Option<&str>) -> Result<(), ApiError> {
+    let Some(dir) = dir.map(str::trim).filter(|dir| !dir.is_empty()) else {
+        return Ok(());
+    };
+    let path = std::path::Path::new(dir);
+    if path.is_absolute() && path.is_dir() {
+        Ok(())
+    } else {
+        Err(ApiError::BadRequest(format!(
+            "not an existing folder (an absolute path is needed): {dir}"
+        )))
+    }
 }
 
 fn task_view(task: core::Task) -> TaskView {
@@ -76,6 +110,7 @@ fn task_view(task: core::Task) -> TaskView {
         status: status_view(task.status),
         start_date: task.start_date,
         due_date: task.due_date,
+        dir: task.dir,
         created_at: task.created_at,
         updated_at: task.updated_at,
     }

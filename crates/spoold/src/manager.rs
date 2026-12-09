@@ -1,16 +1,19 @@
-//! The manager: a Claude Code process that spoold keeps running and talks to in Claude
-//! Code's streaming JSON mode, one JSON document per line in each direction.
+//! Managers: Claude Code processes that spoold keeps running and talks to in Claude
+//! Code's streaming JSON mode, one JSON document per line in each direction. There is one
+//! root manager and one manager per task, each started when it is first spoken to.
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 use spool_api::chat::{ApprovalView, ChatView, MessageView, Role as ApiRole};
-use spool_core::chat::{ChatService, Message, Role};
+use spool_core::chat::{ChatService, Message, Role, Scope};
+use spool_core::tasks::{Task, TaskService};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command as Process};
 use tokio::sync::mpsc;
@@ -20,6 +23,8 @@ use uuid::Uuid;
 use crate::events::Events;
 
 const PROMPT: &str = include_str!("manager_prompt.md");
+const ROOT_PROMPT: &str = include_str!("manager_prompt_root.md");
+const TASK_PROMPT: &str = include_str!("manager_prompt_task.md");
 const NOTES: &str = include_str!("manager_notes.md");
 // `spool` runs without asking, except for deleting a task.
 const SETTINGS: &str =
@@ -30,7 +35,8 @@ const SUMMARY_LENGTH: usize = 300;
 pub struct Config {
     /// The Claude Code executable.
     pub program: OsString,
-    /// The folder the manager runs in. It holds the user's own notes for it.
+    /// The folder the root manager runs in, which holds the user's own notes for it.
+    /// Managers of tasks without a folder of their own run in subfolders of it.
     pub dir: PathBuf,
     /// Where the manager's `spool` commands find this daemon.
     pub spool_addr: String,
@@ -44,8 +50,54 @@ pub enum Refusal {
     NothingToAnswer,
 }
 
-/// A handle to the manager. The process itself belongs to a background task, which this
-/// handle sends commands to.
+/// Every manager that has been spoken to since spoold started.
+#[derive(Clone)]
+pub struct Managers {
+    config: Arc<Config>,
+    chat: ChatService,
+    tasks: TaskService,
+    events: Events,
+    // An async lock, because starting a manager reads the database while holding it.
+    started: Arc<tokio::sync::Mutex<HashMap<Scope, Manager>>>,
+}
+
+impl Managers {
+    pub fn new(config: Config, chat: ChatService, tasks: TaskService, events: Events) -> Self {
+        Self {
+            config: Arc::new(config),
+            chat,
+            tasks,
+            events,
+            started: Arc::default(),
+        }
+    }
+
+    /// The scope's manager, started on first use.
+    pub async fn get(&self, scope: Scope) -> spool_core::Result<Manager> {
+        let mut started = self.started.lock().await;
+        if let Some(manager) = started.get(&scope) {
+            return Ok(manager.clone());
+        }
+        let manager = Manager::start(
+            scope,
+            Arc::clone(&self.config),
+            self.chat.clone(),
+            self.tasks.clone(),
+            self.events.clone(),
+        )
+        .await?;
+        started.insert(scope, manager.clone());
+        Ok(manager)
+    }
+
+    /// Forgets the scope's manager, which ends its process.
+    pub async fn stop(&self, scope: Scope) {
+        self.started.lock().await.remove(&scope);
+    }
+}
+
+/// A handle to one manager. The process itself belongs to a background task, which this
+/// handle sends commands to and which ends when the last handle is dropped.
 #[derive(Clone)]
 pub struct Manager {
     commands: mpsc::Sender<Command>,
@@ -85,13 +137,19 @@ struct Approval {
 }
 
 impl Manager {
-    /// Picks up the last conversation and starts the background task. Claude Code itself
-    /// is only started when the first message is sent.
-    pub async fn start(config: Config, chat: ChatService, events: Events) -> anyhow::Result<Self> {
-        let session = chat
-            .latest_session()
-            .await?
-            .map(|id| Session { id, saved: true });
+    /// Picks up the scope's last conversation and starts the background task. Claude Code
+    /// itself is only started when the first message is sent.
+    async fn start(
+        scope: Scope,
+        config: Arc<Config>,
+        chat: ChatService,
+        tasks: TaskService,
+        events: Events,
+    ) -> spool_core::Result<Self> {
+        let session = chat.current_session(scope).await?.map(|session| Session {
+            id: session.id,
+            saved: session.has_replies,
+        });
         let state = Arc::new(Mutex::new(State {
             session,
             ..State::default()
@@ -99,8 +157,10 @@ impl Manager {
         let (commands, inbox) = mpsc::channel(COMMAND_BUFFER);
 
         let worker = Worker {
+            scope,
             config,
             chat: chat.clone(),
+            tasks,
             events,
             state: Arc::clone(&state),
             claude: None,
@@ -166,8 +226,10 @@ impl Manager {
 
 /// The background task's side: owns the Claude Code process.
 struct Worker {
-    config: Config,
+    scope: Scope,
+    config: Arc<Config>,
     chat: ChatService,
+    tasks: TaskService,
     events: Events,
     state: Arc<Mutex<State>>,
     claude: Option<Claude>,
@@ -187,7 +249,7 @@ impl Worker {
                 command = inbox.recv() => match command {
                     Some(Command::Say(body)) => self.say(body).await,
                     Some(Command::Answer { allow }) => self.answer(allow).await,
-                    Some(Command::NewConversation) => self.new_conversation(),
+                    Some(Command::NewConversation) => self.new_conversation().await,
                     None => break,
                 },
                 line = next_line(&mut self.claude) => match line {
@@ -202,27 +264,26 @@ impl Worker {
         if lock(&self.state).busy {
             return;
         }
-        let session = self.session();
-        if let Err(err) = self.chat.append(&session.id, Role::User, &body).await {
-            return self.fail(format!("Could not save the message: {err}"));
-        }
+        let saved = async {
+            let session = self.session().await?;
+            self.chat.append(&session.id, Role::User, &body).await?;
+            Ok::<_, spool_core::Error>(session)
+        };
+        let session = match saved.await {
+            Ok(session) => session,
+            Err(err) => return self.fail(format!("Could not save the message: {err}")),
+        };
         {
             let mut state = lock(&self.state);
             state.busy = true;
             state.error = None;
         }
-        self.events.chat_changed();
+        self.changed();
 
         if self.claude.is_none() {
-            match self.spawn(&session) {
+            match self.spawn(&session).await {
                 Ok(claude) => self.claude = Some(claude),
-                Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                    return self.fail(format!(
-                        "Claude Code is not installed: could not run `{}`.",
-                        self.config.program.to_string_lossy()
-                    ));
-                }
-                Err(err) => return self.fail(format!("Could not start Claude Code: {err}")),
+                Err(message) => return self.fail(message),
             }
         }
         self.write(json!({
@@ -241,7 +302,7 @@ impl Worker {
         } else {
             json!({ "behavior": "deny", "message": "The user said no." })
         };
-        self.events.chat_changed();
+        self.changed();
         self.write(json!({
             "type": "control_response",
             "response": {
@@ -253,11 +314,19 @@ impl Worker {
         .await;
     }
 
-    fn new_conversation(&mut self) {
+    async fn new_conversation(&mut self) {
         // Dropping the process ends the old conversation's Claude Code.
         self.claude = None;
         *lock(&self.state) = State::default();
-        self.events.chat_changed();
+        // Recorded now, so that it stays the current conversation across a restart.
+        if let Err(err) = self.session().await {
+            return self.fail(format!("Could not start a new conversation: {err}"));
+        }
+        self.changed();
+    }
+
+    fn changed(&self) {
+        self.events.chat_changed(self.scope);
     }
 
     /// Handles one line of Claude Code's output.
@@ -278,7 +347,7 @@ impl Worker {
                     },
             } => {
                 lock(&self.state).draft.push_str(&text);
-                self.events.chat_delta(text);
+                self.events.chat_delta(self.scope, text);
             }
             Output::Assistant { message } => {
                 for block in message.content {
@@ -293,7 +362,7 @@ impl Worker {
                         Block::Other => {}
                     }
                 }
-                self.events.chat_changed();
+                self.changed();
             }
             Output::ControlRequest {
                 request_id,
@@ -305,7 +374,7 @@ impl Worker {
                     tool: tool_name,
                     input,
                 });
-                self.events.chat_changed();
+                self.changed();
             }
             Output::Result { is_error, result } => {
                 {
@@ -320,7 +389,7 @@ impl Worker {
                         session.saved = true;
                     }
                 }
-                self.events.chat_changed();
+                self.changed();
             }
             _ => {}
         }
@@ -344,11 +413,13 @@ impl Worker {
             state.approval = None;
             state.error = Some(message);
         }
-        self.events.chat_changed();
+        self.changed();
     }
 
     async fn record(&mut self, role: Role, body: &str) {
-        let session = self.session();
+        let Some(session) = lock(&self.state).session.clone() else {
+            return;
+        };
         match self.chat.append(&session.id, role, body).await {
             // Claude Code sometimes sends empty text; there is nothing to keep.
             Ok(_) | Err(spool_core::Error::EmptyMessage) => {}
@@ -357,14 +428,15 @@ impl Worker {
     }
 
     /// The current conversation, started now if there is none.
-    fn session(&self) -> Session {
-        lock(&self.state)
-            .session
-            .get_or_insert_with(|| Session {
-                id: Uuid::new_v4().to_string(),
-                saved: false,
-            })
-            .clone()
+    async fn session(&self) -> spool_core::Result<Session> {
+        if let Some(session) = lock(&self.state).session.clone() {
+            return Ok(session);
+        }
+        let id = Uuid::new_v4().to_string();
+        self.chat.start_session(self.scope, &id).await?;
+        let session = Session { id, saved: false };
+        lock(&self.state).session = Some(session.clone());
+        Ok(session)
     }
 
     async fn write(&mut self, message: Value) {
@@ -381,13 +453,62 @@ impl Worker {
         }
     }
 
-    fn spawn(&self, session: &Session) -> io::Result<Claude> {
-        std::fs::create_dir_all(&self.config.dir)?;
-        let notes = self.config.dir.join("CLAUDE.md");
-        if !notes.exists() {
-            std::fs::write(&notes, NOTES)?;
-        }
+    /// Starts Claude Code for this manager, or says why it could not.
+    async fn spawn(&self, session: &Session) -> Result<Claude, String> {
+        let (dir, prompt) = match self.scope {
+            Scope::Root => (self.root_dir()?, format!("{PROMPT}\n{ROOT_PROMPT}")),
+            Scope::Task(id) => {
+                let task = self
+                    .tasks
+                    .find(&id.0.to_string())
+                    .await
+                    .map_err(|err| format!("Could not read the task: {err}"))?;
+                (self.task_dir(&task)?, task_prompt(&task))
+            }
+        };
 
+        self.launch(session, &dir, &prompt)
+            .map_err(|err| match err.kind() {
+                io::ErrorKind::NotFound => format!(
+                    "Claude Code is not installed: could not run `{}`.",
+                    self.config.program.to_string_lossy()
+                ),
+                _ => format!("Could not start Claude Code: {err}"),
+            })
+    }
+
+    /// The root manager's folder, with the user's notes file created on first use.
+    fn root_dir(&self) -> Result<PathBuf, String> {
+        let dir = self.config.dir.clone();
+        let prepared = std::fs::create_dir_all(&dir).and_then(|()| {
+            let notes = dir.join("CLAUDE.md");
+            if notes.exists() {
+                Ok(())
+            } else {
+                std::fs::write(notes, NOTES)
+            }
+        });
+        match prepared {
+            Ok(()) => Ok(dir),
+            Err(err) => Err(format!("Could not prepare {}: {err}", dir.display())),
+        }
+    }
+
+    /// The task's own folder, or one made for it when it has none.
+    fn task_dir(&self, task: &Task) -> Result<PathBuf, String> {
+        match &task.dir {
+            Some(dir) if Path::new(dir).is_dir() => Ok(dir.into()),
+            Some(dir) => Err(format!("The task's folder does not exist: {dir}")),
+            None => {
+                let dir = self.config.dir.join("tasks").join(task.id.0.to_string());
+                std::fs::create_dir_all(&dir)
+                    .map_err(|err| format!("Could not prepare {}: {err}", dir.display()))?;
+                Ok(dir)
+            }
+        }
+    }
+
+    fn launch(&self, session: &Session, dir: &Path, prompt: &str) -> io::Result<Claude> {
         let mut command = Process::new(&self.config.program);
         command
             .args(["--print", "--verbose", "--include-partial-messages"])
@@ -395,8 +516,10 @@ impl Worker {
             .args(["--output-format", "stream-json"])
             // Permission questions arrive on stdout and are answered on stdin.
             .args(["--permission-prompt-tool", "stdio"])
+            // Auto mode: Claude Code runs what it judges safe and asks about the rest.
+            .args(["--permission-mode", "auto"])
             .args(["--settings", SETTINGS])
-            .args(["--append-system-prompt", PROMPT])
+            .args(["--append-system-prompt", prompt])
             .args([
                 if session.saved {
                     "--resume"
@@ -405,7 +528,7 @@ impl Worker {
                 },
                 &session.id,
             ])
-            .current_dir(&self.config.dir)
+            .current_dir(dir)
             .env("SPOOL_ADDR", &self.config.spool_addr)
             .env("PATH", path_with_spool())
             .stdin(Stdio::piped())
@@ -413,7 +536,7 @@ impl Worker {
             .kill_on_drop(true);
 
         let mut child = command.spawn()?;
-        info!(session = %session.id, resumed = session.saved, "manager started");
+        info!(scope = ?self.scope, session = %session.id, resumed = session.saved, dir = %dir.display(), "manager started");
         let input = child.stdin.take().expect("stdin is piped");
         let output = child.stdout.take().expect("stdout is piped");
         Ok(Claude {
@@ -445,6 +568,17 @@ fn path_with_spool() -> OsString {
         .and_then(|exe| exe.parent().map(PathBuf::from));
     let dirs = own_dir.into_iter().chain(std::env::split_paths(&current));
     std::env::join_paths(dirs).unwrap_or(current)
+}
+
+fn task_prompt(task: &Task) -> String {
+    let name = match &task.reference {
+        Some(reference) => format!("{reference} ({})", task.title),
+        None => format!("#{} ({})", task.id.0, task.title),
+    };
+    let role = TASK_PROMPT
+        .replace("{task}", &name)
+        .replace("{id}", &task.id.0.to_string());
+    format!("{PROMPT}\n{role}")
 }
 
 /// What a tool call does, in one line: the command for Bash, the input otherwise.
@@ -550,11 +684,13 @@ enum ControlRequest {
 mod tests {
     use std::time::Duration;
 
+    use spool_core::tasks::NewTask;
+
     use super::*;
 
     const FAKE_CLAUDE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-claude.sh");
 
-    async fn manager_running(program: &str) -> Manager {
+    async fn managers_running(program: &str) -> (Managers, TaskService) {
         let dir = std::env::temp_dir().join(format!("spool-test-{}", Uuid::new_v4()));
         let pool = spool_core::db::open(&dir.join("spool.db")).await.unwrap();
         let config = Config {
@@ -562,9 +698,14 @@ mod tests {
             dir: dir.join("manager"),
             spool_addr: "127.0.0.1:1".into(),
         };
-        Manager::start(config, ChatService::new(pool), Events::new())
-            .await
-            .unwrap()
+        let tasks = TaskService::new(pool.clone());
+        let managers = Managers::new(config, ChatService::new(pool), tasks.clone(), Events::new());
+        (managers, tasks)
+    }
+
+    async fn manager_running(program: &str) -> Manager {
+        let (managers, _) = managers_running(program).await;
+        managers.get(Scope::Root).await.unwrap()
     }
 
     /// The conversation once `done` holds, checked until it does.
@@ -656,6 +797,50 @@ mod tests {
         manager.say("hello".into()).await.unwrap();
         let view = eventually(&manager, |view| view.error.is_some()).await;
         assert!(view.error.unwrap().contains("not installed"));
+    }
+
+    #[tokio::test]
+    async fn a_task_manager_runs_in_the_task_folder_with_its_own_conversation() {
+        let (managers, tasks) = managers_running(FAKE_CLAUDE).await;
+        let folder = std::env::temp_dir().join(format!("spool-test-task-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let new = NewTask {
+            title: "export".into(),
+            dir: Some(folder.to_string_lossy().into_owned()),
+            ..NewTask::default()
+        };
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 9).unwrap();
+        let task = tasks.create(new, today).await.unwrap();
+        let root = managers.get(Scope::Root).await.unwrap();
+        let export = managers.get(Scope::Task(task.id)).await.unwrap();
+
+        export.say("where are you?".into()).await.unwrap();
+        let view = eventually(&export, |view| !view.busy && view.messages.len() == 2).await;
+
+        let reply = &view.messages[1].body;
+        assert!(
+            reply.ends_with(folder.file_name().unwrap().to_str().unwrap()),
+            "{reply}"
+        );
+        assert!(root.view().await.unwrap().messages.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_missing_task_folder_is_reported() {
+        let (managers, tasks) = managers_running(FAKE_CLAUDE).await;
+        let new = NewTask {
+            title: "export".into(),
+            dir: Some("/spool-test/no/such/folder".into()),
+            ..NewTask::default()
+        };
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 9).unwrap();
+        let task = tasks.create(new, today).await.unwrap();
+        let manager = managers.get(Scope::Task(task.id)).await.unwrap();
+
+        manager.say("hello".into()).await.unwrap();
+        let view = eventually(&manager, |view| view.error.is_some()).await;
+
+        assert!(view.error.unwrap().contains("does not exist"));
     }
 
     #[tokio::test]

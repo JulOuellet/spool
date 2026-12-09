@@ -3,7 +3,7 @@
   import { today } from './dates'
   import { focus } from './focus'
 
-  const blank = () => ({ title: '', ref: '', link: '', start: today(), due: '' })
+  const blank = () => ({ title: '', ref: '', link: '', dir: '', start: today(), due: '' })
 
   // Shares the board's one open menu, so Escape or a click on the canvas closes it.
   const MENU = 'new-task'
@@ -18,6 +18,7 @@
       link: draft.link || null,
       start_date: draft.start || null,
       due_date: draft.due || null,
+      dir: draft.dir.trim() || null,
     })
     draft = blank()
     closeMenu()
@@ -34,6 +35,12 @@
       <input bind:value={draft.title} placeholder="What is it?" aria-label="Title" required use:focus />
       <input bind:value={draft.ref} placeholder="Ref, such as a Jira key (optional)" aria-label="Ref" />
       <input bind:value={draft.link} placeholder="Link (optional)" aria-label="Link" />
+      <input
+        bind:value={draft.dir}
+        placeholder="Folder, as a full path (optional)"
+        aria-label="Folder"
+        title="Where the task's work happens; its manager runs there"
+      />
       <div class="dates">
         <label>Starts <input type="date" bind:value={draft.start} /></label>
         <label>Due <input type="date" bind:value={draft.due} min={draft.start} /></label>
