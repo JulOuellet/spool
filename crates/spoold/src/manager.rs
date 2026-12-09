@@ -65,6 +65,30 @@ pub struct Folders {
 }
 
 impl Folders {
+    pub fn new(config: Config, tasks: TaskService, settings: SettingsService) -> Self {
+        Self {
+            config: Arc::new(config),
+            tasks,
+            settings,
+        }
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    /// Makes `dir` ready to run in. A folder of spoold's own is made when missing; one
+    /// the user chose has to be there.
+    pub fn prepare(&self, dir: PathBuf) -> Result<PathBuf, String> {
+        if dir.starts_with(&self.config.dir) {
+            std::fs::create_dir_all(&dir)
+                .map_err(|err| format!("Could not prepare {}: {err}", dir.display()))?;
+        } else if !dir.is_dir() {
+            return Err(format!("The folder does not exist: {}", dir.display()));
+        }
+        Ok(dir)
+    }
+
     pub async fn of(&self, scope: Scope) -> spool_core::Result<PathBuf> {
         match scope {
             Scope::Root => Ok(self.config.dir.clone()),
@@ -99,19 +123,9 @@ pub struct Managers {
 }
 
 impl Managers {
-    pub fn new(
-        config: Config,
-        chat: ChatService,
-        tasks: TaskService,
-        settings: SettingsService,
-        events: Events,
-    ) -> Self {
+    pub fn new(folders: Folders, chat: ChatService, events: Events) -> Self {
         Self {
-            folders: Folders {
-                config: Arc::new(config),
-                tasks,
-                settings,
-            },
+            folders,
             chat,
             events,
             started: Arc::default(),
@@ -621,7 +635,7 @@ impl Worker {
                 let tasks = &self.folders.tasks;
                 let task = tasks.find(&id.0.to_string()).await.map_err(unreadable)?;
                 let dir = self.folders.of_task(&task).await.map_err(unreadable)?;
-                (self.task_dir(dir)?, task_prompt(&task))
+                (self.folders.prepare(dir)?, task_prompt(&task))
             }
         };
 
@@ -650,21 +664,6 @@ impl Worker {
             Ok(()) => Ok(dir),
             Err(err) => Err(format!("Could not prepare {}: {err}", dir.display())),
         }
-    }
-
-    /// A task manager's folder, ready to run in. A folder of spoold's own is made when
-    /// missing; one the user chose has to be there.
-    fn task_dir(&self, dir: PathBuf) -> Result<PathBuf, String> {
-        if dir.starts_with(&self.folders.config.dir) {
-            std::fs::create_dir_all(&dir)
-                .map_err(|err| format!("Could not prepare {}: {err}", dir.display()))?;
-        } else if !dir.is_dir() {
-            return Err(format!(
-                "The task's folder does not exist: {}",
-                dir.display()
-            ));
-        }
-        Ok(dir)
     }
 
     fn launch(&self, session: &Session, dir: &Path, prompt: &str) -> io::Result<Claude> {
@@ -721,7 +720,7 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
 
 /// `PATH` with this executable's folder first, so that the manager finds the `spool`
 /// installed next to spoold.
-fn path_with_spool() -> OsString {
+pub fn path_with_spool() -> OsString {
     let current = std::env::var_os("PATH").unwrap_or_default();
     let own_dir = std::env::current_exe()
         .ok()
@@ -946,13 +945,8 @@ mod tests {
         };
         let tasks = TaskService::new(pool.clone());
         let settings = SettingsService::new(pool.clone());
-        let managers = Managers::new(
-            config,
-            ChatService::new(pool),
-            tasks.clone(),
-            settings.clone(),
-            Events::new(),
-        );
+        let folders = Folders::new(config, tasks.clone(), settings.clone());
+        let managers = Managers::new(folders, ChatService::new(pool), Events::new());
         Rig {
             managers,
             tasks,

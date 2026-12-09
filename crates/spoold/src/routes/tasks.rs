@@ -9,7 +9,6 @@ use spool_core::tasks::{self as core, NewTask, TaskService};
 
 use crate::error::ApiError;
 use crate::http::AppState;
-use crate::manager::Managers;
 
 pub fn router() -> Router<AppState> {
     // `{task}` is a ref or an id.
@@ -65,14 +64,14 @@ async fn set_due_date(
 }
 
 async fn remove(
-    State(tasks): State<TaskService>,
-    State(managers): State<Managers>,
+    State(state): State<AppState>,
     Path(task): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    let id = tasks.find(&task).await?.id;
-    tasks.delete(&task).await?;
+    let id = state.tasks.find(&task).await?.id;
+    state.tasks.delete(&task).await?;
     // The task's conversations went with it, so its manager has nothing left to do.
-    managers.stop(Scope::Task(id)).await;
+    state.managers.stop(Scope::Task(id)).await;
+    state.terminals.close(Scope::Task(id));
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -87,6 +86,7 @@ async fn set_dir(
     let task = state.tasks.set_dir(&task, body.dir.as_deref()).await?;
     if folders.of_task(&task).await? != before {
         state.managers.moved(Scope::Task(task.id)).await?;
+        state.terminals.close(Scope::Task(task.id));
     }
     Ok(Json(task_view(task)))
 }

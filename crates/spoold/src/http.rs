@@ -12,9 +12,10 @@ use tower_http::cors::CorsLayer;
 use crate::events::Events;
 use crate::manager::Managers;
 use crate::routes;
+use crate::terminal::Terminals;
 
 // The Vite dev server, and the origin Tauri serves a bundled app from.
-const ALLOWED_ORIGINS: [&str; 2] = ["http://localhost:5173", "tauri://localhost"];
+pub const ALLOWED_ORIGINS: [&str; 2] = ["http://localhost:5173", "tauri://localhost"];
 
 #[derive(Clone)]
 pub struct AppState {
@@ -23,6 +24,7 @@ pub struct AppState {
     pub settings: SettingsService,
     pub events: Events,
     pub managers: Managers,
+    pub terminals: Terminals,
 }
 
 // Lets a handler ask for just the service it needs with `State<ItemService>`.
@@ -58,6 +60,7 @@ pub fn router(state: AppState) -> Router {
         .merge(routes::items::router())
         .merge(routes::settings::router())
         .merge(routes::tasks::router())
+        .merge(routes::terminal::router())
         .layer(middleware::from_fn_with_state(
             state.clone(),
             announce_changes,

@@ -9,6 +9,9 @@ pub enum ApiError {
     /// A manager turned the request down.
     Refused(Refusal),
     BadRequest(String),
+    Forbidden(&'static str),
+    /// Something on this machine did not work, such as starting a shell.
+    Failed(String),
 }
 
 impl From<spool_core::Error> for ApiError {
@@ -41,6 +44,11 @@ impl IntoResponse for ApiError {
                 "the manager is not working on anything",
             )
                 .into_response(),
+            Self::Forbidden(message) => (StatusCode::FORBIDDEN, message).into_response(),
+            Self::Failed(message) => {
+                error!(message, "request failed");
+                (StatusCode::INTERNAL_SERVER_ERROR, message).into_response()
+            }
             Self::BadRequest(message) => (StatusCode::BAD_REQUEST, message).into_response(),
         }
     }

@@ -35,6 +35,7 @@ async fn save(
         for task in state.tasks.list(true).await? {
             if task.dir.is_none() {
                 state.managers.moved(Scope::Task(task.id)).await?;
+                state.terminals.close(Scope::Task(task.id));
             }
         }
     }

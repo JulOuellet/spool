@@ -3,6 +3,7 @@ mod events;
 mod http;
 mod manager;
 mod routes;
+mod terminal;
 
 use std::io::IsTerminal;
 use std::net::SocketAddr;
@@ -11,12 +12,13 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use events::Events;
 use http::AppState;
-use manager::Managers;
+use manager::{Folders, Managers};
 use spool_core::chat::ChatService;
 use spool_core::db;
 use spool_core::items::ItemService;
 use spool_core::settings::SettingsService;
 use spool_core::tasks::TaskService;
+use terminal::Terminals;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::info;
@@ -47,11 +49,10 @@ async fn main() -> anyhow::Result<()> {
     };
     let tasks = TaskService::new(pool.clone());
     let settings = SettingsService::new(pool.clone());
+    let folders = Folders::new(manager_config, tasks.clone(), settings.clone());
     let managers = Managers::new(
-        manager_config,
+        folders.clone(),
         ChatService::new(pool.clone()),
-        tasks.clone(),
-        settings.clone(),
         events.clone(),
     );
     let state = AppState {
@@ -60,6 +61,7 @@ async fn main() -> anyhow::Result<()> {
         settings,
         events: events.clone(),
         managers,
+        terminals: Terminals::new(folders),
     };
 
     axum::serve(listener, http::router(state))
