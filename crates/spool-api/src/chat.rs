@@ -32,14 +32,25 @@ pub struct MessageView {
     pub id: i64,
     pub role: Role,
     pub body: String,
+    /// For a tool message, the tool call itself. Absent on messages recorded before
+    /// tool calls were kept.
+    pub tool: Option<ToolCall>,
     pub created_at: DateTime<Utc>,
+}
+
+/// A use of one of Claude Code's tools. The input's shape depends on the tool: a
+/// `command` for Bash, `file_path`, `old_string` and `new_string` for Edit, and so on.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolCall {
+    pub name: String,
+    pub input: serde_json::Value,
 }
 
 /// Something the manager wants to do and may not do without the user's consent.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApprovalView {
-    pub tool: String,
-    /// What it would do, such as the command it would run.
+    pub tool: ToolCall,
+    /// What it would do, in one line, such as the command it would run.
     pub summary: String,
 }
 

@@ -51,7 +51,21 @@ pub struct Message {
     pub session_id: String,
     pub role: Role,
     pub body: String,
+    /// For a tool message: the tool that was used.
+    pub tool_name: Option<String>,
+    /// For a tool message: the tool's input as JSON text, which core does not look into.
+    pub tool_input: Option<String>,
     pub created_at: DateTime<Utc>,
+}
+
+/// A tool the manager used, to be recorded as a message.
+#[derive(Debug, Clone, Copy)]
+pub struct ToolCall<'a> {
+    pub name: &'a str,
+    /// The tool's input as JSON text.
+    pub input: &'a str,
+    /// What it did, in one line.
+    pub summary: &'a str,
 }
 
 #[derive(Clone)]
@@ -89,7 +103,13 @@ impl ChatService {
             return Err(Error::EmptyMessage);
         }
         let mut conn = self.pool.acquire().await?;
-        Ok(insert(&mut conn, session_id, role, body).await?)
+        Ok(insert(&mut conn, session_id, role, body, None).await?)
+    }
+
+    /// Records something the manager did.
+    pub async fn append_tool(&self, session_id: &str, call: ToolCall<'_>) -> Result<Message> {
+        let mut conn = self.pool.acquire().await?;
+        Ok(insert(&mut conn, session_id, Role::Tool, call.summary, Some(call)).await?)
     }
 
     /// The messages of one conversation, oldest first.
@@ -135,13 +155,17 @@ async fn insert(
     session_id: &str,
     role: Role,
     body: &str,
+    tool: Option<ToolCall<'_>>,
 ) -> sqlx::Result<Message> {
     sqlx::query_as(
-        "INSERT INTO chat_messages (session_id, role, body) VALUES (?, ?, ?) RETURNING *",
+        "INSERT INTO chat_messages (session_id, role, body, tool_name, tool_input) \
+         VALUES (?, ?, ?, ?, ?) RETURNING *",
     )
     .bind(session_id)
     .bind(role)
     .bind(body)
+    .bind(tool.map(|tool| tool.name))
+    .bind(tool.map(|tool| tool.input))
     .fetch_one(conn)
     .await
 }
@@ -196,6 +220,27 @@ mod tests {
         let roles: Vec<Role> = history.iter().map(|message| message.role).collect();
         assert_eq!(roles, [Role::User, Role::Tool, Role::Manager]);
         assert_eq!(history[2].body, "The extractor.");
+    }
+
+    #[tokio::test]
+    async fn a_tool_call_keeps_its_name_and_input() {
+        let (chat, _) = services().await;
+        chat.start_session(Scope::Root, "a").await.unwrap();
+        let call = ToolCall {
+            name: "Bash",
+            input: r#"{"command":"spool queue"}"#,
+            summary: "spool queue",
+        };
+
+        chat.append_tool("a", call).await.unwrap();
+        let said = chat.append("a", Role::Manager, "Done.").await.unwrap();
+        let history = chat.history("a").await.unwrap();
+
+        assert_eq!(history[0].role, Role::Tool);
+        assert_eq!(history[0].body, "spool queue");
+        assert_eq!(history[0].tool_name.as_deref(), Some("Bash"));
+        assert_eq!(history[0].tool_input.as_deref(), Some(call.input));
+        assert_eq!(said.tool_name, None);
     }
 
     #[tokio::test]

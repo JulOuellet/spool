@@ -11,8 +11,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use spool_api::chat::{ApprovalView, ChatView, ManagerStatus, MessageView, Role as ApiRole};
-use spool_core::chat::{ChatService, Message, Role, Scope};
+use spool_api::chat::{
+    ApprovalView, ChatView, ManagerStatus, MessageView, Role as ApiRole, ToolCall as ApiToolCall,
+};
+use spool_core::chat::{ChatService, Message, Role, Scope, ToolCall};
 use spool_core::tasks::{Task, TaskService};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command as Process};
@@ -204,7 +206,10 @@ impl Manager {
             busy: state.busy,
             draft: state.draft.clone(),
             approval: state.approval.as_ref().map(|approval| ApprovalView {
-                tool: approval.tool.clone(),
+                tool: ApiToolCall {
+                    name: approval.tool.clone(),
+                    input: approval.input.clone(),
+                },
                 summary: approval.summary.clone(),
             }),
             error: state.error.clone(),
@@ -372,9 +377,7 @@ impl Worker {
                             lock(&self.state).draft.clear();
                             self.record(Role::Manager, &text).await;
                         }
-                        Block::ToolUse { name, input } => {
-                            self.record(Role::Tool, &describe(&name, &input)).await;
-                        }
+                        Block::ToolUse { name, input } => self.record_tool(&name, &input).await,
                         Block::Other => {}
                     }
                 }
@@ -440,6 +443,20 @@ impl Worker {
             // Claude Code sometimes sends empty text; there is nothing to keep.
             Ok(_) | Err(spool_core::Error::EmptyMessage) => {}
             Err(err) => error!(%err, "could not save a manager message"),
+        }
+    }
+
+    async fn record_tool(&mut self, name: &str, input: &Value) {
+        let Some(session) = lock(&self.state).session.clone() else {
+            return;
+        };
+        let call = ToolCall {
+            name,
+            input: &input.to_string(),
+            summary: &describe(name, input),
+        };
+        if let Err(err) = self.chat.append_tool(&session.id, call).await {
+            error!(%err, "could not save a manager tool call");
         }
     }
 
@@ -618,6 +635,14 @@ fn message_view(message: Message) -> MessageView {
             Role::Tool => ApiRole::Tool,
         },
         body: message.body,
+        // A tool message whose input cannot be read is shown by its body alone.
+        tool: message
+            .tool_name
+            .zip(message.tool_input)
+            .and_then(|(name, input)| {
+                let input = serde_json::from_str(&input).ok()?;
+                Some(ApiToolCall { name, input })
+            }),
         created_at: message.created_at,
     }
 }
@@ -760,6 +785,9 @@ mod tests {
         );
         assert_eq!(view.draft, "");
         assert_eq!(view.error, None);
+        let tool = view.messages[1].tool.as_ref().unwrap();
+        assert_eq!(tool.name, "Bash");
+        assert_eq!(tool.input["command"], "spool queue");
     }
 
     #[tokio::test]
@@ -771,7 +799,8 @@ mod tests {
         let asking = eventually(&manager, |view| view.approval.is_some()).await;
 
         let approval = asking.approval.unwrap();
-        assert_eq!(approval.tool, "Bash");
+        assert_eq!(approval.tool.name, "Bash");
+        assert_eq!(approval.tool.input["command"], "spool task delete 3");
         assert_eq!(approval.summary, "spool task delete 3");
         assert!(asking.busy);
         assert_eq!(manager.say("hello?".into()).await, Err(Refusal::Busy));
