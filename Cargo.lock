@@ -3433,6 +3433,7 @@ dependencies = [
  "anyhow",
  "axum",
  "chrono",
+ "futures-util",
  "spool-api",
  "spool-core",
  "tokio",

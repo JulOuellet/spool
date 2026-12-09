@@ -1,4 +1,5 @@
 mod error;
+mod events;
 mod http;
 mod routes;
 
@@ -6,6 +7,7 @@ use std::io::IsTerminal;
 use std::net::SocketAddr;
 
 use anyhow::Context;
+use events::Events;
 use http::AppState;
 use spool_core::db;
 use spool_core::items::ItemService;
@@ -32,13 +34,19 @@ async fn main() -> anyhow::Result<()> {
 
     info!(%addr, version = env!("CARGO_PKG_VERSION"), "spoold listening");
 
+    let events = Events::new();
     let state = AppState {
         items: ItemService::new(pool.clone()),
         tasks: TaskService::new(pool.clone()),
+        events: events.clone(),
     };
 
     axum::serve(listener, http::router(state))
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            // Open event streams would otherwise keep the server from stopping.
+            events.close();
+        })
         .await
         .context("server error")?;
 

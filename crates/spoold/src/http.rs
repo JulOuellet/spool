@@ -1,11 +1,14 @@
-use axum::extract::FromRef;
+use axum::extract::{FromRef, Request, State};
 use axum::http::{HeaderValue, Method, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
 use axum::{Json, Router, routing::get};
 use spool_api::Health;
 use spool_core::items::ItemService;
 use spool_core::tasks::TaskService;
 use tower_http::cors::CorsLayer;
 
+use crate::events::Events;
 use crate::routes;
 
 // The Vite dev server, and the origin Tauri serves a bundled app from.
@@ -15,6 +18,7 @@ const ALLOWED_ORIGINS: [&str; 2] = ["http://localhost:5173", "tauri://localhost"
 pub struct AppState {
     pub items: ItemService,
     pub tasks: TaskService,
+    pub events: Events,
 }
 
 // Lets a handler ask for just the service it needs with `State<ItemService>`.
@@ -30,13 +34,41 @@ impl FromRef<AppState> for TaskService {
     }
 }
 
+impl FromRef<AppState> for Events {
+    fn from_ref(state: &AppState) -> Self {
+        state.events.clone()
+    }
+}
+
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
+        .route("/events", get(events))
         .merge(routes::items::router())
         .merge(routes::tasks::router())
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            announce_changes,
+        ))
         .with_state(state)
         .layer(cors())
+}
+
+async fn events(State(events): State<Events>) -> impl IntoResponse {
+    events.stream()
+}
+
+// Every request that changed something is announced to the connected clients.
+async fn announce_changes(State(events): State<Events>, request: Request, next: Next) -> Response {
+    let writes = matches!(
+        *request.method(),
+        Method::POST | Method::PUT | Method::DELETE
+    );
+    let response = next.run(request).await;
+    if writes && response.status().is_success() {
+        events.board_changed();
+    }
+    response
 }
 
 fn cors() -> CorsLayer {

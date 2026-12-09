@@ -29,7 +29,13 @@ spool-cli ──> spool-api <── spoold ──> spool-core
   conversion between core types and api types.
 - `spool-cli` (bin): talks to spoold over HTTP, depends only on `spool-api`.
 
-A Tauri desktop app is planned as another client of spoold's HTTP API.
+The Tauri desktop app in `apps/desktop` is another client of spoold's HTTP API.
+
+Clients learn about changes through `GET /events`, a server-sent event stream.
+A layer in `spoold/src/http.rs` emits `board_changed` after every successful
+`POST`, `PUT` or `DELETE`, so new routes need no extra code; clients refetch
+on it. Requests stay plain HTTP in the other direction. The manager chat will
+add its own event types to the same stream.
 
 ## Domain layout
 
