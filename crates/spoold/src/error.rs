@@ -13,7 +13,11 @@ impl From<spool_core::Error> for ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         match self.0 {
-            err @ (spool_core::Error::EmptyTitle | spool_core::Error::DueBeforeStart) => {
+            err @ (spool_core::Error::EmptyTitle
+            | spool_core::Error::DueBeforeStart
+            | spool_core::Error::SelfDependency
+            | spool_core::Error::DependencyAcrossTasks
+            | spool_core::Error::DependencyCycle) => {
                 (StatusCode::BAD_REQUEST, err.to_string()).into_response()
             }
             err @ spool_core::Error::DuplicateRef(_) => {

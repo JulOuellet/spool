@@ -1,8 +1,8 @@
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::routing::{delete, get, put};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
-use spool_api::items::{CreateItem, ItemView, SetStatus, Status};
+use spool_api::items::{AddDependency, CreateItem, ItemView, SetStatus, Status};
 use spool_core::items::{self as core, ItemId, ItemService};
 
 use crate::error::ApiError;
@@ -13,6 +13,32 @@ pub fn router() -> Router<AppState> {
         .route("/items", get(list).post(create))
         .route("/items/{id}", delete(remove))
         .route("/items/{id}/status", put(set_status))
+        .route("/items/{id}/dependencies", post(add_dependency))
+        .route(
+            "/items/{id}/dependencies/{depends_on}",
+            delete(remove_dependency),
+        )
+}
+
+async fn add_dependency(
+    State(items): State<ItemService>,
+    Path(id): Path<i64>,
+    Json(body): Json<AddDependency>,
+) -> Result<Json<ItemView>, ApiError> {
+    let item = items
+        .add_dependency(ItemId(id), ItemId(body.depends_on))
+        .await?;
+    Ok(Json(item_view(item)))
+}
+
+async fn remove_dependency(
+    State(items): State<ItemService>,
+    Path((id, depends_on)): Path<(i64, i64)>,
+) -> Result<Json<ItemView>, ApiError> {
+    let item = items
+        .remove_dependency(ItemId(id), ItemId(depends_on))
+        .await?;
+    Ok(Json(item_view(item)))
 }
 
 async fn set_status(
@@ -54,6 +80,7 @@ fn item_view(item: core::Item) -> ItemView {
         title: item.title,
         status: status_view(item.status),
         queue_pos: item.queue_pos,
+        depends_on: item.depends_on.into_iter().map(|id| id.0).collect(),
         created_at: item.created_at,
         updated_at: item.updated_at,
     }

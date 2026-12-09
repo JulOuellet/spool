@@ -78,7 +78,11 @@ Conventions:
 - One main queue ordered by `queue_pos`; position is the priority. A paused
   item keeps its position. Done items stay visible until removed by hand.
 - Agents may insert an item at a position but may not reorder existing items.
-- Deferred: dependencies between items, linking items to herdr agent sessions.
+- Several items can be in progress at once (agents work in parallel). The
+  queue is what needs the user's attention, handled one at a time.
+- An item may depend on other items of the same task only. Loops are refused.
+  Starting an item whose dependencies are unfinished is allowed, with a warning.
+- Deferred: linking items to herdr agent sessions.
 
 ## Commands
 

@@ -9,6 +9,12 @@ pub struct CreateItem {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct AddDependency {
+    /// The id of the item that must be finished first.
+    pub depends_on: i64,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct SetStatus {
     pub status: Status,
 }
@@ -29,6 +35,8 @@ pub struct ItemView {
     pub title: String,
     pub status: Status,
     pub queue_pos: i64,
+    /// Ids of the items that must be finished before this one.
+    pub depends_on: Vec<i64>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -45,6 +53,7 @@ mod tests {
             "title": "review PR",
             "status": "in_progress",
             "queue_pos": 3,
+            "depends_on": [4, 5],
             "created_at": "2026-12-08T19:22:17.856Z",
             "updated_at": "2026-12-08T19:22:17.856Z"
         }"#;

@@ -10,6 +10,12 @@ pub enum Error {
     TaskNotFound(String),
     #[error("no item has id {0}")]
     ItemNotFound(i64),
+    #[error("an item cannot depend on itself")]
+    SelfDependency,
+    #[error("items can only depend on items of the same task")]
+    DependencyAcrossTasks,
+    #[error("that dependency would create a loop")]
+    DependencyCycle,
     #[error("database error")]
     Database(#[from] sqlx::Error),
 }

@@ -3,7 +3,7 @@ use chrono::NaiveDate;
 use clap::{Parser, Subcommand};
 use reqwest::Url;
 use reqwest::blocking::{Client, RequestBuilder, Response};
-use spool_api::items::{CreateItem, ItemView, SetStatus as SetItemStatus, Status};
+use spool_api::items::{AddDependency, CreateItem, ItemView, SetStatus as SetItemStatus, Status};
 use spool_api::tasks::{self, CreateTask, ListTasks, SetDueDate, SetStatus, TaskView};
 
 const DEFAULT_ADDR: &str = "127.0.0.1:7878";
@@ -42,6 +42,16 @@ enum Command {
     Todo { id: i64 },
     /// Remove an item for good
     Remove { id: i64 },
+    /// Say that an item must wait for another item of the same task
+    Depend {
+        id: i64,
+        /// The item that must be finished first
+        #[arg(long)]
+        on: i64,
+        /// Remove the dependency instead of adding it
+        #[arg(long)]
+        remove: bool,
+    },
     /// Manage tasks, which group work items
     Task {
         #[command(subcommand)]
@@ -141,6 +151,25 @@ fn main() -> anyhow::Result<()> {
                 println!("Removed #{id}");
             }
         }
+        Command::Depend { id, on, remove } => {
+            let url = format!("{items_url}/{id}/dependencies");
+            let response = if remove {
+                send(client.delete(format!("{url}/{on}")), &addr)?
+            } else {
+                send(
+                    client.post(url).json(&AddDependency { depends_on: on }),
+                    &addr,
+                )?
+            };
+
+            if cli.json {
+                println!("{}", response.text()?);
+            } else if remove {
+                println!("#{id} no longer depends on #{on}");
+            } else {
+                println!("#{id} now depends on #{on}");
+            }
+        }
         Command::Task { command } => run_task(command, &client, &addr, cli.json)?,
     }
 
@@ -167,6 +196,15 @@ fn set_item_status(
             status_label(item.status),
             item.title
         );
+
+        if status == Status::InProgress && !item.depends_on.is_empty() {
+            let all: Vec<ItemView> =
+                send(client.get(format!("http://{addr}/items")), addr)?.json()?;
+            let waiting = waiting_on(&item, &all);
+            if !waiting.is_empty() {
+                eprintln!("Warning: #{} is still waiting on {waiting}", item.id);
+            }
+        }
     }
     Ok(())
 }
@@ -286,14 +324,30 @@ fn print_queue(items: &[ItemView], tasks: &[TaskView]) {
     }
 
     for item in items {
+        let waiting = waiting_on(item, items);
+        let note = if waiting.is_empty() || item.status == Status::Done {
+            String::new()
+        } else {
+            format!("  (waiting on {waiting})")
+        };
         println!(
-            "{:>4}  {:<11}  {:<10}  {}",
+            "{:>4}  {:<11}  {:<10}  {}{note}",
             item.id,
             status_label(item.status),
             task_label(item.task_id, tasks),
             item.title
         );
     }
+}
+
+// The item's unfinished dependencies, as "#4, #7".
+fn waiting_on(item: &ItemView, all: &[ItemView]) -> String {
+    let open: Vec<String> = all
+        .iter()
+        .filter(|other| item.depends_on.contains(&other.id) && other.status != Status::Done)
+        .map(|other| format!("#{}", other.id))
+        .collect();
+    open.join(", ")
 }
 
 // A task shows as its ref, or as #id when it has none.

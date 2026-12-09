@@ -27,6 +27,9 @@ pub struct Item {
     pub queue_pos: i64,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    // Not a column: filled from item_dependencies by the service.
+    #[sqlx(skip)]
+    pub depends_on: Vec<ItemId>,
 }
 
 #[derive(Clone)]
@@ -59,14 +62,47 @@ impl ItemService {
 
     pub async fn queue(&self) -> Result<Vec<Item>> {
         let mut conn = self.pool.acquire().await?;
-        Ok(list_by_queue_pos(&mut conn).await?)
+        let mut items = list_by_queue_pos(&mut conn).await?;
+        attach_dependencies(&mut conn, &mut items).await?;
+        Ok(items)
     }
 
     pub async fn set_status(&self, id: ItemId, status: Status) -> Result<Item> {
         let mut conn = self.pool.acquire().await?;
-        update_status(&mut conn, id, status)
+        let item = update_status(&mut conn, id, status)
             .await?
-            .ok_or(Error::ItemNotFound(id.0))
+            .ok_or(Error::ItemNotFound(id.0))?;
+        Ok(with_dependencies(&mut conn, item).await?)
+    }
+
+    // Records that `id` cannot be finished before `depends_on`. Both must belong to the same task.
+    pub async fn add_dependency(&self, id: ItemId, depends_on: ItemId) -> Result<Item> {
+        if id == depends_on {
+            return Err(Error::SelfDependency);
+        }
+
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let item = require(&mut tx, id).await?;
+        let other = require(&mut tx, depends_on).await?;
+        if item.task_id.is_none() || item.task_id != other.task_id {
+            return Err(Error::DependencyAcrossTasks);
+        }
+        if depends_transitively(&mut tx, depends_on, id).await? {
+            return Err(Error::DependencyCycle);
+        }
+        insert_dependency(&mut tx, id, depends_on).await?;
+        let item = with_dependencies(&mut tx, item).await?;
+        tx.commit().await?;
+        Ok(item)
+    }
+
+    pub async fn remove_dependency(&self, id: ItemId, depends_on: ItemId) -> Result<Item> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let item = require(&mut tx, id).await?;
+        delete_dependency(&mut tx, id, depends_on).await?;
+        let item = with_dependencies(&mut tx, item).await?;
+        tx.commit().await?;
+        Ok(item)
     }
 
     pub async fn remove(&self, id: ItemId) -> Result<()> {
@@ -77,6 +113,82 @@ impl ItemService {
             Err(Error::ItemNotFound(id.0))
         }
     }
+}
+
+async fn require(conn: &mut SqliteConnection, id: ItemId) -> Result<Item> {
+    sqlx::query_as("SELECT * FROM items WHERE id = ?")
+        .bind(id)
+        .fetch_optional(conn)
+        .await?
+        .ok_or(Error::ItemNotFound(id.0))
+}
+
+async fn attach_dependencies(conn: &mut SqliteConnection, items: &mut [Item]) -> sqlx::Result<()> {
+    let pairs: Vec<(ItemId, ItemId)> = sqlx::query_as(
+        "SELECT item_id, depends_on_id FROM item_dependencies ORDER BY item_id, depends_on_id",
+    )
+    .fetch_all(conn)
+    .await?;
+
+    for item in items {
+        item.depends_on = pairs
+            .iter()
+            .filter(|(item_id, _)| *item_id == item.id)
+            .map(|(_, depends_on)| *depends_on)
+            .collect();
+    }
+    Ok(())
+}
+
+async fn with_dependencies(conn: &mut SqliteConnection, mut item: Item) -> sqlx::Result<Item> {
+    attach_dependencies(conn, std::slice::from_mut(&mut item)).await?;
+    Ok(item)
+}
+
+async fn insert_dependency(
+    conn: &mut SqliteConnection,
+    id: ItemId,
+    depends_on: ItemId,
+) -> sqlx::Result<()> {
+    sqlx::query("INSERT OR IGNORE INTO item_dependencies (item_id, depends_on_id) VALUES (?, ?)")
+        .bind(id)
+        .bind(depends_on)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+async fn delete_dependency(
+    conn: &mut SqliteConnection,
+    id: ItemId,
+    depends_on: ItemId,
+) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM item_dependencies WHERE item_id = ? AND depends_on_id = ?")
+        .bind(id)
+        .bind(depends_on)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+// Whether `from` depends on `target`, directly or through other items.
+async fn depends_transitively(
+    conn: &mut SqliteConnection,
+    from: ItemId,
+    target: ItemId,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "WITH RECURSIVE reachable (id) AS (
+             SELECT depends_on_id FROM item_dependencies WHERE item_id = ?1
+             UNION
+             SELECT d.depends_on_id FROM item_dependencies d JOIN reachable r ON d.item_id = r.id
+         )
+         SELECT EXISTS (SELECT 1 FROM reachable WHERE id = ?2)",
+    )
+    .bind(from)
+    .bind(target)
+    .fetch_one(conn)
+    .await
 }
 
 async fn update_status(
@@ -290,6 +402,94 @@ mod tests {
         assert_eq!(positions, [2, 3]);
         assert_eq!(third.queue_pos, 3);
         assert!(matches!(again, Err(Error::ItemNotFound(_))));
+    }
+
+    // Three items of one task, with ids 1 to 3.
+    async fn service_with_chain() -> ItemService {
+        let pool = crate::db::test_pool().await;
+        task_with_ref(&pool, "DATA-123").await;
+        let service = ItemService::new(pool);
+        for title in ["design", "build", "ship"] {
+            service.create(title, Some("DATA-123")).await.unwrap();
+        }
+        service
+    }
+
+    #[tokio::test]
+    async fn add_dependency_is_listed_on_the_item_and_can_be_removed() {
+        let service = service_with_chain().await;
+
+        service.add_dependency(ItemId(3), ItemId(1)).await.unwrap();
+        service.add_dependency(ItemId(3), ItemId(2)).await.unwrap();
+        let twice = service.add_dependency(ItemId(3), ItemId(2)).await.unwrap();
+
+        assert_eq!(twice.depends_on, [ItemId(1), ItemId(2)]);
+        assert_eq!(
+            service.queue().await.unwrap()[2].depends_on,
+            [ItemId(1), ItemId(2)]
+        );
+        assert_eq!(
+            service
+                .set_status(ItemId(3), Status::InProgress)
+                .await
+                .unwrap()
+                .depends_on,
+            [ItemId(1), ItemId(2)]
+        );
+
+        let removed = service
+            .remove_dependency(ItemId(3), ItemId(1))
+            .await
+            .unwrap();
+
+        assert_eq!(removed.depends_on, [ItemId(2)]);
+    }
+
+    #[tokio::test]
+    async fn add_dependency_rejects_loops() {
+        let service = service_with_chain().await;
+        service.add_dependency(ItemId(2), ItemId(1)).await.unwrap();
+        service.add_dependency(ItemId(3), ItemId(2)).await.unwrap();
+
+        let on_itself = service.add_dependency(ItemId(1), ItemId(1)).await;
+        let direct = service.add_dependency(ItemId(1), ItemId(2)).await;
+        let through_another = service.add_dependency(ItemId(1), ItemId(3)).await;
+
+        assert!(matches!(on_itself, Err(Error::SelfDependency)));
+        assert!(matches!(direct, Err(Error::DependencyCycle)));
+        assert!(matches!(through_another, Err(Error::DependencyCycle)));
+    }
+
+    #[tokio::test]
+    async fn add_dependency_stays_within_one_task() {
+        let service = service_with_chain().await;
+        task_with_ref(&service.pool, "PLAT-77").await;
+        let other_task = service.create("other", Some("PLAT-77")).await.unwrap();
+        let one_off = service.create("one-off", None).await.unwrap();
+        let another_one_off = service.create("another", None).await.unwrap();
+
+        let across = service.add_dependency(ItemId(1), other_task.id).await;
+        let with_one_off = service.add_dependency(ItemId(1), one_off.id).await;
+        let between_one_offs = service.add_dependency(one_off.id, another_one_off.id).await;
+        let unknown = service.add_dependency(ItemId(1), ItemId(99)).await;
+
+        assert!(matches!(across, Err(Error::DependencyAcrossTasks)));
+        assert!(matches!(with_one_off, Err(Error::DependencyAcrossTasks)));
+        assert!(matches!(
+            between_one_offs,
+            Err(Error::DependencyAcrossTasks)
+        ));
+        assert!(matches!(unknown, Err(Error::ItemNotFound(99))));
+    }
+
+    #[tokio::test]
+    async fn removing_an_item_removes_its_dependencies() {
+        let service = service_with_chain().await;
+        service.add_dependency(ItemId(2), ItemId(1)).await.unwrap();
+
+        service.remove(ItemId(1)).await.unwrap();
+
+        assert!(service.queue().await.unwrap()[0].depends_on.is_empty());
     }
 
     #[tokio::test]

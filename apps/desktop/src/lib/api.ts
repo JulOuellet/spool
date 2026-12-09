@@ -8,6 +8,7 @@ export interface Item {
   title: string
   status: Status
   queue_pos: number
+  depends_on: number[]
   created_at: string
   updated_at: string
 }
