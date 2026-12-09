@@ -7,6 +7,7 @@
     newConversation,
     say,
     selectChat,
+    setChatWidth,
     statusOf,
     stop,
     type ChatSize,
@@ -17,12 +18,28 @@
 
   const SIZES: [ChatSize, string, string][] = [
     ['docked', 'Dock', 'A panel beside the board'],
-    ['split', 'Split', 'Half the window'],
     ['focus', 'Focus', 'The whole window'],
   ]
 
   const task = $derived(board.tasks.find((task) => numeric(task.id) === chat.task))
   const focus = $derived(chat.size === 'focus')
+
+  // The narrowest the docked chat and the board beside it may get.
+  const MIN_WIDTH = 300
+
+  // Dragging the docked chat's left edge changes its width. The pointer is captured, so
+  // the moves keep arriving while it is over the board.
+  function startResize(event: PointerEvent) {
+    const handle = event.currentTarget as HTMLElement
+    handle.setPointerCapture(event.pointerId)
+    const right = handle.parentElement!.getBoundingClientRect().right
+    const move = (event: PointerEvent) =>
+      setChatWidth(Math.max(MIN_WIDTH, Math.min(right - event.clientX, right - MIN_WIDTH)))
+    handle.addEventListener('pointermove', move)
+    handle.addEventListener('pointerup', () => handle.removeEventListener('pointermove', move), {
+      once: true,
+    })
+  }
 
   // What the manager did between two things it said is shown together, as one block of steps.
   type Entry = { id: number; message: ChatMessage } | { id: number; steps: ChatMessage[] }
@@ -98,9 +115,12 @@
   {/each}
 {/snippet}
 
-<aside class="chat {chat.size}">
+<aside class="chat {chat.size}" style:flex-basis={focus ? undefined : `${chat.width}px`}>
   {#if focus}
     <nav class="list">{@render switcher()}</nav>
+  {:else}
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div class="resize" onpointerdown={startResize} title="Drag to resize"></div>
   {/if}
 
   <section>
@@ -198,8 +218,10 @@
 
 <style>
   .chat {
+    position: relative;
     flex: 0 0 400px;
     display: flex;
+    max-width: calc(100% - 300px);
     min-width: 0;
     min-height: 0;
     font-size: 14px;
@@ -207,16 +229,30 @@
     border-left: 1px solid var(--border);
   }
 
-  .chat.split {
-    flex-basis: 50%;
-  }
-
   /* Laid over the board, which stays in place underneath and keeps its view. */
   .chat.focus {
     position: absolute;
     inset: 0;
     z-index: 30;
+    max-width: none;
     border-left: none;
+  }
+
+  /* A strip over the left border, wider than it looks so that it is easy to grab. */
+  .resize {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: -4px;
+    z-index: 5;
+    width: 8px;
+    cursor: col-resize;
+    touch-action: none;
+  }
+
+  .resize:hover,
+  .resize:active {
+    background: color-mix(in oklab, var(--accent) 45%, transparent);
   }
 
   section {

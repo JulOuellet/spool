@@ -3,8 +3,11 @@
 
 import { api, type Approval, type ChatMessage, type ManagerStatus } from './api'
 
-// Docked: a panel beside the board. Split: half the window. Focus: the whole window.
-export type ChatSize = 'docked' | 'split' | 'focus'
+// Docked: a panel beside the board, as wide as the user made it. Focus: the whole window.
+export type ChatSize = 'docked' | 'focus'
+
+const WIDTH_KEY = 'spool.chat.width'
+const DEFAULT_WIDTH = 400
 
 const blank = () => ({
   messages: [] as ChatMessage[],
@@ -24,6 +27,8 @@ export const chat = $state({
   statuses: [] as ManagerStatus[],
   open: true,
   size: 'docked' as ChatSize,
+  // Of the docked panel, in pixels; remembered between visits.
+  width: Number(localStorage.getItem(WIDTH_KEY)) || DEFAULT_WIDTH,
   // Counts the times a chat was chosen; the board moves to its task each time.
   selections: 0,
 })
@@ -85,6 +90,11 @@ export function say(body: string) {
 export function answer(allow: boolean) {
   chat.approval = null
   send(api.answerApproval(allow, chat.task))
+}
+
+export function setChatWidth(width: number) {
+  chat.width = Math.round(width)
+  localStorage.setItem(WIDTH_KEY, String(chat.width))
 }
 
 // Interrupts the reply the manager is working on.

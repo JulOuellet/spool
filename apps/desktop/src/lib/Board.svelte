@@ -107,14 +107,17 @@
 
   // The board frames the chosen chat's task (everything, for the root manager) when a chat
   // is chosen and when the chat changes size. Moving around the board changes nothing here.
-  const chatLayout = $derived(`${chat.selections} ${chat.open} ${chat.size}`)
+  const chatLayout = $derived(`${chat.selections} ${chat.open} ${chat.size} ${chat.width}`)
   let seenChatLayout = untrack(() => chatLayout)
+  let reframing: ReturnType<typeof setTimeout> | undefined
   $effect(() => {
     if (chatLayout === seenChatLayout) return
     seenChatLayout = chatLayout
     const task = untrack(() => chat.task)
-    // The canvas needs a moment to measure itself after the board changed width.
-    setTimeout(() => (task === null ? showOverview() : focusTask(`t${task}`)), RESIZE_SETTLE_MS)
+    // The canvas needs a moment to measure itself after the board changed width, and
+    // dragging the chat's edge changes it many times: only the last one counts.
+    clearTimeout(reframing)
+    reframing = setTimeout(() => (task === null ? showOverview() : focusTask(`t${task}`)), RESIZE_SETTLE_MS)
   })
 
   onMount(connect)
