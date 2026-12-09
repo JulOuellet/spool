@@ -8,6 +8,7 @@
     setDue,
     taskColor,
     taskItems,
+    toggleMenu,
     ui,
   } from './board.svelte'
   import { addDays, daysBetween, describeDue, formatDay, today } from './dates'
@@ -21,18 +22,33 @@
   const queued = $derived(items.filter((item) => board.queue.includes(item.id)).length)
   const next = $derived(nextItem(id))
   const daysLeft = $derived(task?.hasDue ? daysBetween(today(), task.due) : Infinity)
-  const urgency = $derived(daysLeft < 0 ? 'overdue' : daysLeft <= 3 ? 'soon' : '')
-  const dueText = $derived(
-    task?.hasDue ? `${formatDay(task.due)} · ${describeDue(task.due)}` : 'no due date',
-  )
+  const urgency = $derived(task?.done ? '' : daysLeft < 0 ? 'overdue' : daysLeft <= 3 ? 'soon' : '')
+  const dueText = $derived.by(() => {
+    if (task?.done) return 'done'
+    return task?.hasDue ? `${formatDay(task.due)} · ${describeDue(task.due)}` : 'no due date'
+  })
+
+  function onmenu(event: MouseEvent) {
+    // A click on the task itself zooms to it.
+    event.stopPropagation()
+    toggleMenu(id, event.currentTarget as Element)
+  }
   const progress = $derived(items.length === 0 ? 0 : (done / items.length) * 100)
 </script>
 
 {#if task}
-  <div class="task" style:--task={taskColor(id)}>
+  <div class="task" class:done={task.done} style:--task={taskColor(id)}>
     <header>
       <span class="key">{task.key}</span>
       <span class="name">{task.title}</span>
+      <button
+        class="more nodrag"
+        aria-expanded={ui.selected === id}
+        onclick={onmenu}
+        title="Add items, mark done, archive or delete"
+      >
+        + Item · ⋯
+      </button>
       <span class="due {urgency}">{dueText}</span>
       <span class="count">{done}/{items.length}</span>
     </header>
@@ -101,6 +117,22 @@
 
   header .name {
     font-weight: 500;
+  }
+
+  .task.done {
+    opacity: 0.6;
+  }
+
+  .more {
+    padding: 0 0.5rem;
+    font-size: 13px;
+    color: var(--muted);
+    background: transparent;
+  }
+
+  .more:hover,
+  .more[aria-expanded='true'] {
+    color: var(--text);
   }
 
   .due {
@@ -195,6 +227,7 @@
 
   :global(.far) header {
     opacity: 0;
+    pointer-events: none;
   }
 
   :global(.far) .summary {

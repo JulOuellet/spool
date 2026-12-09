@@ -22,19 +22,22 @@
   <div
     class="card {state.kind}"
     class:highlighted={ui.highlighted === id}
+    class:selected={ui.selected === id}
     style:--task={taskColor(item.taskId)}
   >
-    <Handle type="target" position={Position.Left} isConnectable={false} />
+    <Handle type="target" position={Position.Left} />
     <div class="title">{item.title}</div>
     <div class="meta">
       <span class="state"><span class="dot"></span>{state.label}</span>
       {#if position}
         <span class="queued">#{position} in queue</span>
       {:else if item.status !== 'done'}
-        <button class="nodrag" onclick={() => enqueue(id)}>Queue →</button>
+        <button class="nodrag" onclick={(event) => (event.stopPropagation(), enqueue(id))}>
+          Queue →
+        </button>
       {/if}
     </div>
-    <Handle type="source" position={Position.Right} isConnectable={false} />
+    <Handle type="source" position={Position.Right} />
   </div>
 {/if}
 
@@ -78,6 +81,10 @@
 
   .card.waiting {
     border-style: dashed;
+  }
+
+  .card.selected {
+    border-color: var(--text);
   }
 
   .card.highlighted {
@@ -140,9 +147,23 @@
     opacity: 1;
   }
 
+  /* Dragging from the right edge of a card to another card makes that one depend on it. */
   .card :global(.svelte-flow__handle) {
+    width: 10px;
+    height: 10px;
+    background: var(--accent);
+    border: 2px solid var(--bg);
     opacity: 0;
+    transition: opacity 0.15s;
+  }
+
+  .card :global(.svelte-flow__handle.target) {
     pointer-events: none;
+  }
+
+  .card:hover :global(.svelte-flow__handle.source),
+  .card :global(.svelte-flow__handle.connectingto) {
+    opacity: 1;
   }
 
   :global(.far) .card {

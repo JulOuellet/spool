@@ -10,11 +10,25 @@
   import '@xyflow/svelte/dist/style.css'
   import { onMount, tick, untrack } from 'svelte'
   import AxisNode from './AxisNode.svelte'
-  import { board, connect, enqueue, nextItem, ui, type View } from './board.svelte'
+  import {
+    addDependency,
+    board,
+    closeMenu,
+    connect,
+    enqueue,
+    findTask,
+    nextItem,
+    toggleMenu,
+    ui,
+    type View,
+  } from './board.svelte'
   import { today } from './dates'
+  import ItemMenu from './ItemMenu.svelte'
   import ItemNode from './ItemNode.svelte'
+  import NewTask from './NewTask.svelte'
   import { AXIS_HEIGHT, buildEdges, buildNodes, CARD_HEIGHT, CARD_WIDTH, dayToX } from './layout'
   import QueueDock from './QueueDock.svelte'
+  import TaskMenu from './TaskMenu.svelte'
   import TaskNode from './TaskNode.svelte'
 
   const nodeTypes = { axis: AxisNode, task: TaskNode, item: ItemNode }
@@ -25,6 +39,8 @@
   const SUMMARY_ZOOM = 0.6
   // The zoom used when flying to a single card.
   const READING_ZOOM = 0.85
+  const MENU_WIDTH = 320
+  const MENU_GAP = 8
   // Where today sits across the window when the timeline opens.
   const TODAY_AT = 0.25
   const padding = {
@@ -49,6 +65,20 @@
 
   const timeline = $derived(ui.view === 'timeline')
   const far = $derived(viewport.current.zoom < SUMMARY_ZOOM)
+  const taskCount = $derived(board.tasks.length)
+
+  // Menus open under what was clicked, or above it when that is low in the window.
+  const menu = $derived.by(() => {
+    const anchor = ui.menuAnchor
+    if (!anchor || !ui.selected) return null
+    const above = anchor.bottom > height / 2
+    return {
+      id: ui.selected,
+      left: Math.max(MENU_GAP, Math.min(anchor.left, width - MENU_WIDTH - MENU_GAP)),
+      top: above ? anchor.top - MENU_GAP : anchor.bottom + MENU_GAP,
+      above,
+    }
+  })
 
   $effect(() => {
     edges = buildEdges()
@@ -66,6 +96,12 @@
       // Wait for the loaded tasks to be laid out before framing them.
       tick().then(() => requestAnimationFrame(() => showOverview(0)))
     }
+  })
+
+  // The timeline is scaled to show every task, so it is reframed when their number changes.
+  $effect(() => {
+    taskCount
+    if (opened && untrack(() => timeline)) tick().then(() => showOverview())
   })
 
   onMount(connect)
@@ -89,6 +125,7 @@
   }
 
   function showOverview(duration = 500) {
+    closeMenu()
     if (timeline) {
       flow.setViewport(timelineHome(), { duration })
     } else {
@@ -98,6 +135,7 @@
 
   // Shows the whole task when its cards stay readable; a long one opens on its next item instead.
   function focusTask(id: string) {
+    closeMenu()
     const taskWidth = flow.getNode(id)?.width ?? 0
     const next = nextItem(id)
     if (next && taskWidth * SUMMARY_ZOOM > width - 2 * MARGIN) {
@@ -136,7 +174,14 @@
     event.preventDefault()
     event.stopPropagation()
     const { x, y, zoom } = viewport.current
+    closeMenu()
     flow.setViewport({ x: clampX(x - event.deltaY - event.deltaX, zoom), y, zoom })
+  }
+
+  function onkeydown(event: KeyboardEvent) {
+    if (event.key !== 'Escape') return
+    if (ui.selected) closeMenu()
+    else showOverview()
   }
 
   function isOverDock(event: MouseEvent | TouchEvent): boolean {
@@ -145,7 +190,7 @@
   }
 </script>
 
-<svelte:window onkeydown={(event) => event.key === 'Escape' && showOverview()} />
+<svelte:window {onkeydown} />
 
 <div
   class="board"
@@ -161,13 +206,18 @@
     {nodeTypes}
     minZoom={0.15}
     maxZoom={1.6}
-    nodesConnectable={false}
     zoomOnDoubleClick={false}
     zoomOnScroll={!timeline}
     zoomOnPinch={!timeline}
     panOnDrag={!timeline}
     oninit={() => (flowReady = true)}
-    onnodeclick={({ node }) => node.type === 'task' && focusTask(node.id)}
+    onnodeclick={({ node, event }) => {
+      if (node.type === 'task') focusTask(node.id)
+      else toggleMenu(node.id, (event.target as Element).closest('.svelte-flow__node')!)
+    }}
+    onpaneclick={closeMenu}
+    onmovestart={closeMenu}
+    onconnect={({ source, target }) => addDependency(target, source)}
     onnodedrag={({ event }) => (ui.draggingOverDock = isOverDock(event))}
     onnodedragstop={({ targetNode, event }) => {
       if (targetNode && isOverDock(event)) enqueue(targetNode.id)
@@ -183,9 +233,12 @@
       </button>
     </Panel>
     <Panel position="top-right">
-      <div class="views">
-        <button aria-pressed={timeline} onclick={() => switchView('timeline')}>Timeline</button>
-        <button aria-pressed={!timeline} onclick={() => switchView('map')}>Map</button>
+      <div class="tools">
+        <NewTask />
+        <div class="views">
+          <button aria-pressed={timeline} onclick={() => switchView('timeline')}>Timeline</button>
+          <button aria-pressed={!timeline} onclick={() => switchView('map')}>Map</button>
+        </div>
       </div>
     </Panel>
   </SvelteFlow>
@@ -193,7 +246,23 @@
   {#if board.error}
     <p class="notice" role="alert">{board.error}</p>
   {:else if board.loaded && board.tasks.length === 0}
-    <p class="notice">No tasks yet. Create one with <code>spool task add</code>.</p>
+    <p class="notice">No tasks yet. Create one with “+ Task”.</p>
+  {/if}
+
+  {#if menu}
+    <div
+      class="menu"
+      class:above={menu.above}
+      style:left="{menu.left}px"
+      style:top="{menu.top}px"
+      style:width="{MENU_WIDTH}px"
+    >
+      {#if findTask(menu.id)}
+        <TaskMenu id={menu.id} />
+      {:else}
+        <ItemMenu id={menu.id} />
+      {/if}
+    </div>
   {/if}
 
   <QueueDock bind:element={dock} onselect={focusItem} />
@@ -234,6 +303,11 @@
     stroke: var(--ready);
   }
 
+  .board :global(.svelte-flow__connection-path) {
+    stroke: var(--accent);
+    stroke-width: 2;
+  }
+
   button:disabled {
     opacity: 0;
     pointer-events: none;
@@ -255,6 +329,20 @@
   .notice[role='alert'] {
     color: var(--danger);
     border-color: var(--danger);
+  }
+
+  .menu {
+    position: absolute;
+    z-index: 20;
+  }
+
+  .menu.above {
+    translate: 0 -100%;
+  }
+
+  .tools {
+    display: flex;
+    gap: 0.75rem;
   }
 
   .views {

@@ -1,0 +1,80 @@
+<script lang="ts">
+  import { addTask, closeMenu, ui } from './board.svelte'
+  import { today } from './dates'
+  import { focus } from './focus'
+
+  const blank = () => ({ title: '', ref: '', link: '', start: today(), due: '' })
+
+  // Shares the board's one open menu, so Escape or a click on the canvas closes it.
+  const MENU = 'new-task'
+  const open = $derived(ui.selected === MENU)
+  let draft = $state(blank())
+
+  function submit(event: SubmitEvent) {
+    event.preventDefault()
+    addTask({
+      title: draft.title,
+      ref: draft.ref || null,
+      link: draft.link || null,
+      start_date: draft.start || null,
+      due_date: draft.due || null,
+    })
+    draft = blank()
+    closeMenu()
+  }
+</script>
+
+<div class="new-task">
+  <button class="primary" aria-expanded={open} onclick={() => (open ? closeMenu() : ((ui.menuAnchor = null), (ui.selected = MENU)))}>
+    + Task
+  </button>
+
+  {#if open}
+    <form class="popover" onsubmit={submit}>
+      <input bind:value={draft.title} placeholder="What is it?" aria-label="Title" required use:focus />
+      <input bind:value={draft.ref} placeholder="Ref, such as a Jira key (optional)" aria-label="Ref" />
+      <input bind:value={draft.link} placeholder="Link (optional)" aria-label="Link" />
+      <div class="dates">
+        <label>Starts <input type="date" bind:value={draft.start} /></label>
+        <label>Due <input type="date" bind:value={draft.due} min={draft.start} /></label>
+      </div>
+      <div class="buttons">
+        <button type="button" onclick={closeMenu}>Cancel</button>
+        <button class="primary">Create task</button>
+      </div>
+    </form>
+  {/if}
+</div>
+
+<style>
+  .new-task {
+    position: relative;
+  }
+
+  form {
+    position: absolute;
+    top: calc(100% + 0.5rem);
+    right: 0;
+    width: 19rem;
+  }
+
+  .dates {
+    display: flex;
+    gap: 0.5rem;
+  }
+
+  label {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  .buttons {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.5rem;
+  }
+</style>

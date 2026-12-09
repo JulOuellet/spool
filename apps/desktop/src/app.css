@@ -62,3 +62,37 @@ button[aria-pressed='true'] {
   background: var(--text);
   border-color: var(--text);
 }
+
+/* Floating menus and forms. */
+.popover {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  box-sizing: border-box;
+  padding: 0.8rem;
+  font-size: 13px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 12px 40px rgb(0 0 0 / 0.45);
+}
+
+.popover input {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 0.45rem 0.6rem;
+  font: inherit;
+  color: inherit;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.popover input::placeholder {
+  color: var(--muted);
+}
+
+.popover input:focus {
+  outline: none;
+  border-color: var(--accent);
+}

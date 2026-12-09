@@ -1,6 +1,6 @@
 // The board as the app sees it: spoold's tasks and items, kept current through its event stream.
 
-import { api, subscribe, type ItemStatus, type ItemView, type TaskView } from './api'
+import { api, subscribe, type ItemStatus, type ItemView, type NewTask, type TaskView } from './api'
 import { addDays, today } from './dates'
 
 export type Status = ItemStatus
@@ -17,6 +17,7 @@ export interface Task {
   // Where the task's bar ends: the due date, or a stand-in when it has none.
   due: string
   hasDue: boolean
+  done: boolean
 }
 
 export interface Item {
@@ -48,6 +49,10 @@ export type View = 'timeline' | 'map'
 export const ui = $state({
   view: 'timeline' as View,
   highlighted: null as string | null,
+  // The id of the task or item whose menu is open, or the name of another open menu.
+  selected: null as string | null,
+  // The part of the window that menu belongs to.
+  menuAnchor: null as DOMRect | null,
   draggingOverDock: false,
   // Bumped when node positions must be recomputed from the board.
   layoutVersion: 0,
@@ -67,6 +72,7 @@ function toTask(task: TaskView): Task {
     start: task.start_date,
     due: task.due_date ?? addDays(from, OPEN_ENDED_DAYS),
     hasDue: task.due_date !== null,
+    done: task.status === 'done',
   }
 }
 
@@ -108,6 +114,9 @@ export function connect(): () => void {
   return subscribe(refresh, () => (board.error = 'Lost the connection to spoold. Retrying…'))
 }
 
+// How long a refused change stays on screen.
+const REFUSAL_MS = 5000
+
 // Sends a change to spoold. Its event stream then brings the new state back; on failure the
 // board is reloaded so that it never shows something spoold refused.
 async function send(change: Promise<unknown>) {
@@ -115,8 +124,22 @@ async function send(change: Promise<unknown>) {
     await change
   } catch (error) {
     await refresh()
-    board.error = error instanceof Error ? error.message : String(error)
+    const message = error instanceof Error ? error.message : String(error)
+    board.error = message
+    setTimeout(() => board.error === message && (board.error = null), REFUSAL_MS)
   }
+}
+
+// Opens the menu of a task or item next to `anchor`, or closes it if it was open.
+export function toggleMenu(id: string, anchor: Element) {
+  const open = ui.selected === id
+  ui.selected = open ? null : id
+  ui.menuAnchor = open ? null : anchor.getBoundingClientRect()
+}
+
+export function closeMenu() {
+  ui.selected = null
+  ui.menuAnchor = null
 }
 
 export function findItem(id: string): Item | undefined {
@@ -173,6 +196,44 @@ export function complete(id: string) {
 
 export function addOneOff(title: string) {
   send(api.createItem(title))
+}
+
+export function addTask(task: NewTask) {
+  send(api.createTask(task))
+}
+
+export function addItem(taskId: string, title: string) {
+  send(api.createItem(title, numeric(taskId)))
+}
+
+export function setStatus(id: string, status: Status) {
+  send(api.setItemStatus(numeric(id), status))
+}
+
+export function removeItem(id: string) {
+  send(api.deleteItem(numeric(id)))
+}
+
+export function setTaskDone(id: string, done: boolean) {
+  send(api.setTaskStatus(numeric(id), done ? 'done' : 'open'))
+}
+
+// Archived tasks leave the board but stay in spoold.
+export function archiveTask(id: string) {
+  send(api.setTaskStatus(numeric(id), 'archived'))
+}
+
+// Deletes the task and its items for good.
+export function removeTask(id: string) {
+  send(api.deleteTask(numeric(id)))
+}
+
+export function addDependency(id: string, dependsOn: string) {
+  send(api.addDependency(numeric(id), numeric(dependsOn)))
+}
+
+export function removeDependency(id: string, dependsOn: string) {
+  send(api.removeDependency(numeric(id), numeric(dependsOn)))
 }
 
 // Reordering and due dates change on screen while dragging and are saved when the drag ends.

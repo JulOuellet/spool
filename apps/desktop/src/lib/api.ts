@@ -40,10 +40,29 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   return response.status === 204 ? (undefined as T) : response.json()
 }
 
+export interface NewTask {
+  title: string
+  ref: string | null
+  link: string | null
+  start_date: string | null
+  due_date: string | null
+}
+
 export const api = {
   tasks: () => request<TaskView[]>('GET', '/tasks'),
   items: () => request<ItemView[]>('GET', '/items'),
-  createItem: (title: string) => request<ItemView>('POST', '/items', { title }),
+  createTask: (task: NewTask) => request<TaskView>('POST', '/tasks', task),
+  setTaskStatus: (id: number, status: TaskStatus) =>
+    request<TaskView>('PUT', `/tasks/${id}/status`, { status }),
+  deleteTask: (id: number) => request<void>('DELETE', `/tasks/${id}`),
+  // `task` is the id of the task the item belongs to; without one the item is a one-off.
+  createItem: (title: string, task?: number) =>
+    request<ItemView>('POST', '/items', { title, task: task?.toString() }),
+  deleteItem: (id: number) => request<void>('DELETE', `/items/${id}`),
+  addDependency: (id: number, depends_on: number) =>
+    request<ItemView>('POST', `/items/${id}/dependencies`, { depends_on }),
+  removeDependency: (id: number, dependsOn: number) =>
+    request<ItemView>('DELETE', `/items/${id}/dependencies/${dependsOn}`),
   setItemStatus: (id: number, status: ItemStatus) =>
     request<ItemView>('PUT', `/items/${id}/status`, { status }),
   enqueue: (id: number) => request<ItemView>('PUT', `/queue/${id}`, {}),
