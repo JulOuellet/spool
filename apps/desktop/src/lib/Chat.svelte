@@ -138,9 +138,9 @@
       <button
         onclick={newConversation}
         disabled={chat.busy || chat.messages.length === 0}
-        title="Start a new conversation with this manager"
+        title="Clear this chat: the manager starts over with no memory of the conversation"
       >
-        New
+        Clear
       </button>
       <button onclick={() => (chat.open = false)} title="Hide the chat" aria-label="Hide the chat">
         ×
