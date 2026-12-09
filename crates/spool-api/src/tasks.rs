@@ -11,6 +11,24 @@ pub struct CreateTask {
     pub due_date: Option<NaiveDate>,
 }
 
+/// Query parameters of the task list.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct ListTasks {
+    #[serde(default)]
+    pub archived: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct SetStatus {
+    pub status: Status,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct SetDueDate {
+    /// `null` clears the due date.
+    pub due_date: Option<NaiveDate>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {

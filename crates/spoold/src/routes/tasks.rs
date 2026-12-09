@@ -1,16 +1,21 @@
-use axum::extract::State;
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use axum::routing::get;
+use axum::routing::{delete, get, put};
 use axum::{Json, Router};
 use chrono::Local;
-use spool_api::tasks::{CreateTask, Status, TaskView};
+use spool_api::tasks::{CreateTask, ListTasks, SetDueDate, SetStatus, Status, TaskView};
 use spool_core::tasks::{self as core, NewTask, TaskService};
 
 use crate::error::ApiError;
 use crate::http::AppState;
 
 pub fn router() -> Router<AppState> {
-    Router::new().route("/tasks", get(list).post(create))
+    // `{task}` is a ref or an id.
+    Router::new()
+        .route("/tasks", get(list).post(create))
+        .route("/tasks/{task}", delete(remove))
+        .route("/tasks/{task}/status", put(set_status))
+        .route("/tasks/{task}/due-date", put(set_due_date))
 }
 
 async fn create(
@@ -28,9 +33,38 @@ async fn create(
     Ok((StatusCode::CREATED, Json(task_view(task))))
 }
 
-async fn list(State(tasks): State<TaskService>) -> Result<Json<Vec<TaskView>>, ApiError> {
-    let tasks = tasks.list(false).await?;
+async fn list(
+    State(tasks): State<TaskService>,
+    Query(query): Query<ListTasks>,
+) -> Result<Json<Vec<TaskView>>, ApiError> {
+    let tasks = tasks.list(query.archived).await?;
     Ok(Json(tasks.into_iter().map(task_view).collect()))
+}
+
+async fn set_status(
+    State(tasks): State<TaskService>,
+    Path(task): Path<String>,
+    Json(body): Json<SetStatus>,
+) -> Result<Json<TaskView>, ApiError> {
+    let task = tasks.set_status(&task, core_status(body.status)).await?;
+    Ok(Json(task_view(task)))
+}
+
+async fn set_due_date(
+    State(tasks): State<TaskService>,
+    Path(task): Path<String>,
+    Json(body): Json<SetDueDate>,
+) -> Result<Json<TaskView>, ApiError> {
+    let task = tasks.set_due_date(&task, body.due_date).await?;
+    Ok(Json(task_view(task)))
+}
+
+async fn remove(
+    State(tasks): State<TaskService>,
+    Path(task): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    tasks.delete(&task).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 fn task_view(task: core::Task) -> TaskView {
@@ -44,6 +78,14 @@ fn task_view(task: core::Task) -> TaskView {
         due_date: task.due_date,
         created_at: task.created_at,
         updated_at: task.updated_at,
+    }
+}
+
+fn core_status(status: Status) -> core::Status {
+    match status {
+        Status::Open => core::Status::Open,
+        Status::Done => core::Status::Done,
+        Status::Archived => core::Status::Archived,
     }
 }
 

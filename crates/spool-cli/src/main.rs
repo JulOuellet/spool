@@ -1,9 +1,10 @@
-use anyhow::{Context, bail};
+use anyhow::{Context, anyhow, bail};
 use chrono::NaiveDate;
 use clap::{Parser, Subcommand};
+use reqwest::Url;
 use reqwest::blocking::{Client, RequestBuilder, Response};
 use spool_api::items::{CreateItem, ItemView, Status};
-use spool_api::tasks::{self, CreateTask, TaskView};
+use spool_api::tasks::{self, CreateTask, ListTasks, SetDueDate, SetStatus, TaskView};
 
 const DEFAULT_ADDR: &str = "127.0.0.1:7878";
 
@@ -59,7 +60,29 @@ enum TaskCommand {
         due: Option<NaiveDate>,
     },
     /// List tasks
-    List,
+    List {
+        /// Include archived tasks
+        #[arg(long)]
+        all: bool,
+    },
+    /// Mark a task as done; it stays visible
+    Done { task: String },
+    /// Put a done or archived task back to open
+    Reopen { task: String },
+    /// Hide a task from the views without deleting it
+    Archive { task: String },
+    /// Set or clear a task's due date
+    Due {
+        task: String,
+        /// The new due date as YYYY-MM-DD
+        #[arg(required_unless_present = "clear", conflicts_with = "clear")]
+        date: Option<NaiveDate>,
+        /// Remove the due date
+        #[arg(long)]
+        clear: bool,
+    },
+    /// Delete a task and its items for good
+    Delete { task: String },
 }
 
 fn main() -> anyhow::Result<()> {
@@ -98,15 +121,23 @@ fn main() -> anyhow::Result<()> {
                 print_queue(&items, &tasks);
             }
         }
-        Command::Task {
-            command:
-                TaskCommand::Add {
-                    title,
-                    reference,
-                    link,
-                    start,
-                    due,
-                },
+        Command::Task { command } => run_task(command, &client, &addr, cli.json)?,
+    }
+
+    Ok(())
+}
+
+/// Runs `spool task ...`. In every command but `add`, the task is named by ref or by id.
+fn run_task(command: TaskCommand, client: &Client, addr: &str, json: bool) -> anyhow::Result<()> {
+    let tasks_url = format!("http://{addr}/tasks");
+
+    let (response, verb) = match command {
+        TaskCommand::Add {
+            title,
+            reference,
+            link,
+            start,
+            due,
         } => {
             let body = CreateTask {
                 title: title.join(" "),
@@ -115,30 +146,79 @@ fn main() -> anyhow::Result<()> {
                 start_date: start,
                 due_date: due,
             };
-            let response = send(client.post(&tasks_url).json(&body), &addr)?;
-
-            if cli.json {
-                println!("{}", response.text()?);
-            } else {
-                let task: TaskView = response.json()?;
-                println!("Created task #{}: {}", task.id, task.title);
-            }
+            (send(client.post(&tasks_url).json(&body), addr)?, "Created")
         }
-        Command::Task {
-            command: TaskCommand::List,
-        } => {
-            let response = send(client.get(&tasks_url), &addr)?;
+        TaskCommand::List { all } => {
+            let query = ListTasks { archived: all };
+            let response = send(client.get(&tasks_url).query(&query), addr)?;
 
-            if cli.json {
+            if json {
                 println!("{}", response.text()?);
             } else {
                 let tasks: Vec<TaskView> = response.json()?;
                 print_tasks(&tasks);
             }
+            return Ok(());
         }
-    }
+        TaskCommand::Done { task } => (
+            set_status(client, addr, &task, tasks::Status::Done)?,
+            "Marked done",
+        ),
+        TaskCommand::Reopen { task } => (
+            set_status(client, addr, &task, tasks::Status::Open)?,
+            "Reopened",
+        ),
+        TaskCommand::Archive { task } => (
+            set_status(client, addr, &task, tasks::Status::Archived)?,
+            "Archived",
+        ),
+        TaskCommand::Due { task, date, .. } => {
+            let url = task_url(addr, &task, Some("due-date"))?;
+            let body = SetDueDate { due_date: date };
+            let verb = if date.is_some() {
+                "Moved the due date of"
+            } else {
+                "Cleared the due date of"
+            };
+            (send(client.put(url).json(&body), addr)?, verb)
+        }
+        TaskCommand::Delete { task } => {
+            send(client.delete(task_url(addr, &task, None)?), addr)?;
+            if !json {
+                println!("Deleted task {task} and its items");
+            }
+            return Ok(());
+        }
+    };
 
+    if json {
+        println!("{}", response.text()?);
+    } else {
+        let task: TaskView = response.json()?;
+        println!("{verb} task #{}: {}", task.id, task.title);
+    }
     Ok(())
+}
+
+fn set_status(
+    client: &Client,
+    addr: &str,
+    task: &str,
+    status: tasks::Status,
+) -> anyhow::Result<Response> {
+    let url = task_url(addr, task, Some("status"))?;
+    send(client.put(url).json(&SetStatus { status }), addr)
+}
+
+// Built segment by segment so that a ref containing `/` or spaces is escaped.
+fn task_url(addr: &str, task: &str, action: Option<&str>) -> anyhow::Result<Url> {
+    let mut url = Url::parse(&format!("http://{addr}"))?;
+    url.path_segments_mut()
+        .map_err(|()| anyhow!("invalid address: {addr}"))?
+        .push("tasks")
+        .push(task)
+        .extend(action);
+    Ok(url)
 }
 
 fn send(request: RequestBuilder, addr: &str) -> anyhow::Result<Response> {
