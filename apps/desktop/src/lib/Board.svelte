@@ -68,6 +68,24 @@
   const far = $derived(viewport.current.zoom < SUMMARY_ZOOM)
   const taskCount = $derived(board.tasks.length)
 
+  // The task being looked at: the one under the middle of the window, once zoomed in
+  // far enough to read its items.
+  const taskInView = $derived.by(() => {
+    if (far) return null
+    const { x, y, zoom } = viewport.current
+    const centreX = (width / 2 - x) / zoom
+    const centreY = (height / 2 - y) / zoom
+    const node = nodes.find(
+      ({ type, position, width = 0, height = 0 }) =>
+        type === 'task' &&
+        centreX >= position.x &&
+        centreX <= position.x + width &&
+        centreY >= position.y &&
+        centreY <= position.y + height,
+    )
+    return node?.id ?? null
+  })
+
   // Menus open under what was clicked, or above it when that is low in the window.
   const menu = $derived.by(() => {
     const anchor = ui.menuAnchor
@@ -251,7 +269,7 @@
     </Panel>
     <Panel position="top-right">
       <div class="tools">
-        <NewTask />
+        <NewTask task={taskInView} />
         <div class="views">
           <button aria-pressed={timeline} onclick={() => switchView('timeline')}>Timeline</button>
           <button aria-pressed={!timeline} onclick={() => switchView('map')}>Map</button>

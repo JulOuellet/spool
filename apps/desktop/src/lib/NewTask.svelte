@@ -1,7 +1,20 @@
 <script lang="ts">
-  import { addTask, closeMenu, ui } from './board.svelte'
+  // The board's add button: a new task, or a new item when a task is being looked at.
+  import { addItem, addTask, closeMenu, findTask, ui } from './board.svelte'
   import { today } from './dates'
   import { focus } from './focus'
+
+  // The id of the task in view, if any; new items go to it.
+  let { task: taskId }: { task: string | null } = $props()
+  const task = $derived(taskId ? findTask(taskId) : undefined)
+  let itemTitle = $state('')
+
+  // Stays open after adding, so that several items can be typed in a row.
+  function submitItem(event: SubmitEvent) {
+    event.preventDefault()
+    if (task && itemTitle.trim()) addItem(task.id, itemTitle)
+    itemTitle = ''
+  }
 
   const blank = () => ({ title: '', ref: '', link: '', dir: '', start: today(), due: '' })
 
@@ -27,10 +40,19 @@
 
 <div class="new-task">
   <button class="primary" aria-expanded={open} onclick={() => (open ? closeMenu() : ((ui.menuAnchor = null), (ui.selected = MENU)))}>
-    + Task
+    {task ? '+ Item' : '+ Task'}
   </button>
 
-  {#if open}
+  {#if open && task}
+    <form class="popover" onsubmit={submitItem}>
+      <input
+        bind:value={itemTitle}
+        placeholder="Add an item to {task.key}…"
+        aria-label="New item"
+        use:focus
+      />
+    </form>
+  {:else if open}
     <form class="popover" onsubmit={submit}>
       <input bind:value={draft.title} placeholder="What is it?" aria-label="Title" required use:focus />
       <input bind:value={draft.ref} placeholder="Ref, such as a Jira key (optional)" aria-label="Ref" />
