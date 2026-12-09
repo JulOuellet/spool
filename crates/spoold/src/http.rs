@@ -77,7 +77,7 @@ async fn events(State(events): State<Events>) -> impl IntoResponse {
 async fn announce_changes(State(events): State<Events>, request: Request, next: Next) -> Response {
     let writes = matches!(
         *request.method(),
-        Method::POST | Method::PUT | Method::DELETE
+        Method::POST | Method::PUT | Method::PATCH | Method::DELETE
     );
     let response = next.run(request).await;
     if writes && response.status().is_success() {
@@ -89,7 +89,13 @@ async fn announce_changes(State(events): State<Events>, request: Request, next: 
 fn cors() -> CorsLayer {
     CorsLayer::new()
         .allow_origin(ALLOWED_ORIGINS.map(HeaderValue::from_static))
-        .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+        ])
         .allow_headers([header::CONTENT_TYPE])
 }
 

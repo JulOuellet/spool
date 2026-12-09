@@ -1,5 +1,5 @@
 use chrono::{DateTime, NaiveDate, Utc};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CreateTask {
@@ -11,6 +11,44 @@ pub struct CreateTask {
     pub due_date: Option<NaiveDate>,
     /// The folder the task's work happens in. Must be an absolute path.
     pub dir: Option<String>,
+}
+
+/// A partial change: a field left out stays as it is, and `null` clears a field
+/// that can be empty.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct EditTask {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(
+        rename = "ref",
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub reference: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub link: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_date: Option<NaiveDate>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub due_date: Option<Option<NaiveDate>>,
+}
+
+// Without this serde reads both a missing field and `null` as `None`.
+fn present<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Option::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -74,6 +112,7 @@ mod tests {
             "status": "open",
             "start_date": "2026-12-08",
             "due_date": "2026-12-21",
+            "dir": null,
             "created_at": "2026-12-08T19:22:17.856Z",
             "updated_at": "2026-12-08T19:22:17.856Z"
         }"#;
@@ -84,6 +123,20 @@ mod tests {
         let round_trip: serde_json::Value = serde_json::to_value(&task).unwrap();
         let original: serde_json::Value = serde_json::from_str(json).unwrap();
         assert_eq!(round_trip, original);
+    }
+
+    #[test]
+    fn an_edit_tells_a_cleared_field_from_an_untouched_one() {
+        let edit: EditTask =
+            serde_json::from_str(r#"{"ref": null, "due_date": "2027-01-15"}"#).unwrap();
+
+        assert_eq!(edit.reference, Some(None));
+        assert_eq!(edit.link, None);
+        assert_eq!(edit.due_date, Some(NaiveDate::from_ymd_opt(2027, 1, 15)));
+        assert_eq!(
+            serde_json::to_value(&edit).unwrap(),
+            serde_json::json!({"ref": null, "due_date": "2027-01-15"})
+        );
     }
 
     #[test]

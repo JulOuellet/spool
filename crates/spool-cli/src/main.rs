@@ -9,7 +9,9 @@ use spool_api::items::{
     AddDependency, CreateItem, Enqueue, ItemView, SetStatus as SetItemStatus, Status,
 };
 use spool_api::settings::Settings;
-use spool_api::tasks::{self, CreateTask, ListTasks, SetDir, SetDueDate, SetStatus, TaskView};
+use spool_api::tasks::{
+    self, CreateTask, EditTask, ListTasks, SetDir, SetDueDate, SetStatus, TaskView,
+};
 
 const DEFAULT_ADDR: &str = "127.0.0.1:7878";
 
@@ -130,6 +132,33 @@ enum TaskCommand {
         /// Include archived tasks
         #[arg(long)]
         all: bool,
+    },
+    /// Change a task's title, ref, link or dates; what is not named stays as it is
+    Edit {
+        task: String,
+        #[arg(long)]
+        title: Option<String>,
+        /// Short unique key, such as a Jira epic key
+        #[arg(long = "ref", conflicts_with = "no_ref")]
+        reference: Option<String>,
+        /// Remove the ref
+        #[arg(long)]
+        no_ref: bool,
+        /// URL of the task in another tool
+        #[arg(long, conflicts_with = "no_link")]
+        link: Option<String>,
+        /// Remove the link
+        #[arg(long)]
+        no_link: bool,
+        /// First day of work as YYYY-MM-DD
+        #[arg(long)]
+        start: Option<NaiveDate>,
+        /// Due date as YYYY-MM-DD
+        #[arg(long, conflicts_with = "no_due")]
+        due: Option<NaiveDate>,
+        /// Remove the due date
+        #[arg(long)]
+        no_due: bool,
     },
     /// Mark a task as done; it stays visible
     Done { task: String },
@@ -348,6 +377,35 @@ fn run_task(command: TaskCommand, client: &Client, addr: &str, json: bool) -> an
                 print_tasks(&tasks);
             }
             return Ok(());
+        }
+        TaskCommand::Edit {
+            task,
+            title,
+            reference,
+            no_ref,
+            link,
+            no_link,
+            start,
+            due,
+            no_due,
+        } => {
+            let body = EditTask {
+                title,
+                reference: reference.map(Some).or(no_ref.then_some(None)),
+                link: link.map(Some).or(no_link.then_some(None)),
+                start_date: start,
+                due_date: due.map(Some).or(no_due.then_some(None)),
+            };
+            let nothing = body.title.is_none()
+                && body.reference.is_none()
+                && body.link.is_none()
+                && body.start_date.is_none()
+                && body.due_date.is_none();
+            if nothing {
+                bail!("nothing to change; see `spool task edit --help`");
+            }
+            let url = task_url(addr, &task, None)?;
+            (send(client.patch(url).json(&body), addr)?, "Changed")
         }
         TaskCommand::Done { task } => (
             set_status(client, addr, &task, tasks::Status::Done)?,

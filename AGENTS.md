@@ -35,7 +35,7 @@ items, statuses, dependencies, archive, delete).
 
 Clients learn about changes through `GET /events`, a server-sent event stream.
 A layer in `spoold/src/http.rs` emits `board_changed` after every successful
-`POST`, `PUT` or `DELETE`, so new routes need no extra code; clients refetch
+`POST`, `PUT`, `PATCH` or `DELETE`, so new routes need no extra code; clients refetch
 on it. Requests stay plain HTTP in the other direction.
 
 ## Managers
@@ -147,6 +147,9 @@ Conventions:
   `NaiveDate` in Rust. Core has no clock: callers pass today's local date.
 - A task may have a `dir`: the folder its work happens in, an absolute path.
   spoold checks that it exists; core only stores it.
+- A task's title, ref, link and dates are changed together through
+  `PATCH /tasks/{task}` (`spool task edit`): a field left out stays as it is and
+  `null` clears one that can be empty. The rules of a new task apply to the result.
 - Colours are a frontend concern, derived from the task id.
 - Item statuses: `todo`, `in_progress`, `blocked`, `done`.
 - The queue is an inbox of items that need the user's attention, one row per

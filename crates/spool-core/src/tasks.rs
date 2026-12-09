@@ -43,6 +43,17 @@ pub struct NewTask {
     pub dir: Option<String>,
 }
 
+/// What to change in a task. `None` leaves a field as it is; for the fields that
+/// can be empty, `Some(None)` clears them.
+#[derive(Debug, Clone, Default)]
+pub struct TaskEdit {
+    pub title: Option<String>,
+    pub reference: Option<Option<String>>,
+    pub link: Option<Option<String>>,
+    pub start_date: Option<NaiveDate>,
+    pub due_date: Option<Option<NaiveDate>>,
+}
+
 #[derive(Clone)]
 pub struct TaskService {
     pool: SqlitePool,
@@ -95,6 +106,42 @@ impl TaskService {
         let mut conn = self.pool.acquire().await?;
         let id = require_id(&mut conn, task).await?;
         Ok(get(&mut conn, id).await?)
+    }
+
+    pub async fn edit(&self, task: &str, edit: TaskEdit) -> Result<Task> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let id = require_id(&mut tx, task).await?;
+        let mut task = get(&mut tx, id).await?;
+
+        if let Some(title) = edit.title {
+            task.title = title.trim().to_owned();
+        }
+        if let Some(reference) = edit.reference {
+            task.reference = non_blank(reference.as_deref()).map(str::to_owned);
+        }
+        if let Some(link) = edit.link {
+            task.link = non_blank(link.as_deref()).map(str::to_owned);
+        }
+        task.start_date = edit.start_date.unwrap_or(task.start_date);
+        task.due_date = edit.due_date.unwrap_or(task.due_date);
+
+        if task.title.is_empty() {
+            return Err(Error::EmptyTitle);
+        }
+        if task.due_date.is_some_and(|due| due < task.start_date) {
+            return Err(Error::DueBeforeStart);
+        }
+
+        let task = update(&mut tx, &task)
+            .await
+            .map_err(|err| match (&err, &task.reference) {
+                (sqlx::Error::Database(db), Some(reference)) if db.is_unique_violation() => {
+                    Error::DuplicateRef(reference.clone())
+                }
+                _ => Error::from(err),
+            })?;
+        tx.commit().await?;
+        Ok(task)
     }
 
     /// Sets or clears the task's folder. Whether it exists is the caller's concern.
@@ -161,6 +208,21 @@ async fn get(conn: &mut SqliteConnection, id: TaskId) -> sqlx::Result<Task> {
         .bind(id)
         .fetch_one(conn)
         .await
+}
+
+async fn update(conn: &mut SqliteConnection, task: &Task) -> sqlx::Result<Task> {
+    sqlx::query_as(
+        "UPDATE tasks SET title = ?, ref = ?, link = ?, start_date = ?, due_date = ?, \
+         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? RETURNING *",
+    )
+    .bind(&task.title)
+    .bind(&task.reference)
+    .bind(&task.link)
+    .bind(task.start_date)
+    .bind(task.due_date)
+    .bind(task.id)
+    .fetch_one(conn)
+    .await
 }
 
 async fn update_status(
@@ -328,6 +390,83 @@ mod tests {
 
         let cleared = service.set_dir("1", None).await.unwrap();
         assert_eq!(cleared.dir, None);
+    }
+
+    #[tokio::test]
+    async fn edit_changes_only_what_it_names() {
+        let service = TaskService::new(crate::db::test_pool().await);
+        let new = NewTask {
+            reference: Some("DATA-1".to_owned()),
+            due_date: Some(day(2026, 12, 20)),
+            ..titled("Export")
+        };
+        service.create(new, day(2026, 12, 9)).await.unwrap();
+
+        let edit = TaskEdit {
+            start_date: Some(day(2026, 12, 1)),
+            ..TaskEdit::default()
+        };
+        let task = service.edit("DATA-1", edit).await.unwrap();
+        assert_eq!(task.start_date, day(2026, 12, 1));
+        assert_eq!(task.title, "Export");
+        assert_eq!(task.reference.as_deref(), Some("DATA-1"));
+        assert_eq!(task.due_date, Some(day(2026, 12, 20)));
+
+        let edit = TaskEdit {
+            title: Some(" Customer export ".to_owned()),
+            reference: Some(None),
+            due_date: Some(None),
+            ..TaskEdit::default()
+        };
+        let task = service.edit("1", edit).await.unwrap();
+        assert_eq!(task.title, "Customer export");
+        assert_eq!(task.reference, None);
+        assert_eq!(task.due_date, None);
+    }
+
+    #[tokio::test]
+    async fn edit_keeps_the_rules_of_a_new_task() {
+        let service = TaskService::new(crate::db::test_pool().await);
+        let today = day(2026, 12, 9);
+        let first = NewTask {
+            reference: Some("DATA-1".to_owned()),
+            due_date: Some(day(2026, 12, 20)),
+            ..titled("first")
+        };
+        service.create(first, today).await.unwrap();
+        service.create(titled("second"), today).await.unwrap();
+
+        let late_start = TaskEdit {
+            start_date: Some(day(2026, 12, 21)),
+            ..TaskEdit::default()
+        };
+        let blank_title = TaskEdit {
+            title: Some("  ".to_owned()),
+            ..TaskEdit::default()
+        };
+        let taken_ref = TaskEdit {
+            reference: Some(Some("DATA-1".to_owned())),
+            ..TaskEdit::default()
+        };
+        let both_dates = TaskEdit {
+            start_date: Some(day(2026, 12, 21)),
+            due_date: Some(Some(day(2026, 12, 30))),
+            ..TaskEdit::default()
+        };
+
+        assert!(matches!(
+            service.edit("1", late_start).await,
+            Err(Error::DueBeforeStart)
+        ));
+        assert!(matches!(
+            service.edit("1", blank_title).await,
+            Err(Error::EmptyTitle)
+        ));
+        assert!(matches!(
+            service.edit("2", taken_ref).await,
+            Err(Error::DuplicateRef(_))
+        ));
+        assert!(service.edit("1", both_dates).await.is_ok());
     }
 
     fn titled(title: &str) -> NewTask {

@@ -3,9 +3,11 @@ use axum::http::StatusCode;
 use axum::routing::{delete, get, put};
 use axum::{Json, Router};
 use chrono::Local;
-use spool_api::tasks::{CreateTask, ListTasks, SetDir, SetDueDate, SetStatus, Status, TaskView};
+use spool_api::tasks::{
+    CreateTask, EditTask, ListTasks, SetDir, SetDueDate, SetStatus, Status, TaskView,
+};
 use spool_core::chat::Scope;
-use spool_core::tasks::{self as core, NewTask, TaskService};
+use spool_core::tasks::{self as core, NewTask, TaskEdit, TaskService};
 
 use crate::error::ApiError;
 use crate::http::AppState;
@@ -14,7 +16,7 @@ pub fn router() -> Router<AppState> {
     // `{task}` is a ref or an id.
     Router::new()
         .route("/tasks", get(list).post(create))
-        .route("/tasks/{task}", delete(remove))
+        .route("/tasks/{task}", delete(remove).patch(edit))
         .route("/tasks/{task}/status", put(set_status))
         .route("/tasks/{task}/due-date", put(set_due_date))
         .route("/tasks/{task}/dir", put(set_dir))
@@ -43,6 +45,21 @@ async fn list(
 ) -> Result<Json<Vec<TaskView>>, ApiError> {
     let tasks = tasks.list(query.archived).await?;
     Ok(Json(tasks.into_iter().map(task_view).collect()))
+}
+
+async fn edit(
+    State(tasks): State<TaskService>,
+    Path(task): Path<String>,
+    Json(body): Json<EditTask>,
+) -> Result<Json<TaskView>, ApiError> {
+    let edit = TaskEdit {
+        title: body.title,
+        reference: body.reference,
+        link: body.link,
+        start_date: body.start_date,
+        due_date: body.due_date,
+    };
+    Ok(Json(task_view(tasks.edit(&task, edit).await?)))
 }
 
 async fn set_status(
