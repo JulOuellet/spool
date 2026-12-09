@@ -66,6 +66,7 @@ export const ui = $state({
   // The part of the window that menu belongs to.
   menuAnchor: null as DOMRect | null,
   draggingOverDock: false,
+  settingsOpen: false,
   // Bumped when node positions must be recomputed from the board.
   layoutVersion: 0,
 })
@@ -155,6 +156,16 @@ export function toggleMenu(id: string, anchor: Element) {
   const open = ui.selected === id
   ui.selected = open ? null : id
   ui.menuAnchor = open ? null : anchor.getBoundingClientRect()
+}
+
+// A path with the home folder written as ~, which keeps the telling end of it in view.
+export const shortDir = (dir: string) => dir.replace(/^\/(home|Users)\/[^/]+/, '~')
+
+// The folder a task's manager runs in, as far as the board knows it, for display.
+export function taskDir(task: Task): string {
+  if (task.dir) return shortDir(task.dir)
+  const fallback = board.settings.default_task_dir
+  return fallback ? `${shortDir(fallback)} (default)` : 'no folder'
 }
 
 export function closeMenu() {

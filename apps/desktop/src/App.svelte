@@ -2,7 +2,9 @@
   import { SvelteFlowProvider } from '@xyflow/svelte'
   import Board from './lib/Board.svelte'
   import Chat from './lib/Chat.svelte'
+  import { ui } from './lib/board.svelte'
   import { chat } from './lib/chat.svelte'
+  import Settings from './lib/Settings.svelte'
 </script>
 
 <div class="app">
@@ -13,6 +15,9 @@
   </main>
   {#if chat.open}
     <Chat />
+  {/if}
+  {#if ui.settingsOpen}
+    <Settings />
   {/if}
 </div>
 

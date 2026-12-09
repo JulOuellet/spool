@@ -8,6 +8,7 @@
     saveDue,
     setDue,
     taskColor,
+    taskDir,
     taskItems,
     toggleMenu,
     ui,
@@ -60,6 +61,9 @@
       <span class="due {urgency}">{dueText}</span>
       <span class="count">{done}/{items.length}</span>
     </header>
+    <div class="dir" title="The folder this task's manager runs in. Change it from the ⋯ menu.">
+      {taskDir(task)}
+    </div>
 
     <div class="summary">
       <div class="top">
@@ -116,6 +120,26 @@
     font-size: 15px;
     white-space: nowrap;
     transition: opacity 0.25s;
+  }
+
+  /* Sits in the header's band, under the title. */
+  .dir {
+    position: absolute;
+    top: 2.45rem;
+    left: 1.75rem;
+    right: 1.75rem;
+    overflow: hidden;
+    font:
+      11px ui-monospace,
+      monospace;
+    color: var(--muted);
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    transition: opacity 0.25s;
+  }
+
+  :global(.far) .dir {
+    opacity: 0;
   }
 
   .key {

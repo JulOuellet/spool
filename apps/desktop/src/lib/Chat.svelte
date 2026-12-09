@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte'
-  import { board, numeric, type Task } from './board.svelte'
+  import { board, numeric, shortDir, type Task } from './board.svelte'
   import {
     answer,
     chat,
@@ -135,7 +135,7 @@
         </span>
         {#if chat.dir}
           <span class="dir" title="The folder this manager runs in: {chat.dir}">
-            {chat.dir}{dirOrigin && ` (${dirOrigin})`}
+            {shortDir(chat.dir)}{dirOrigin && ` (${dirOrigin})`}
           </span>
         {/if}
       </div>

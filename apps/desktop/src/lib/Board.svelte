@@ -27,7 +27,6 @@
   import ItemMenu from './ItemMenu.svelte'
   import ItemNode from './ItemNode.svelte'
   import NewTask from './NewTask.svelte'
-  import Settings from './Settings.svelte'
   import { AXIS_HEIGHT, buildEdges, buildNodes, CARD_HEIGHT, CARD_WIDTH, dayToX } from './layout'
   import QueueDock from './QueueDock.svelte'
   import TaskMenu from './TaskMenu.svelte'
@@ -275,7 +274,7 @@
           <button aria-pressed={timeline} onclick={() => switchView('timeline')}>Timeline</button>
           <button aria-pressed={!timeline} onclick={() => switchView('map')}>Map</button>
         </div>
-        <Settings />
+        <button onclick={() => (ui.settingsOpen = true)}>Settings</button>
         {#if !chat.open}
           <button onclick={() => (chat.open = true)}>Manager</button>
         {/if}
