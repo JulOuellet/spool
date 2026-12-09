@@ -8,6 +8,8 @@ pub enum Error {
     DuplicateRef(String),
     #[error("no task matches {0:?}")]
     TaskNotFound(String),
+    #[error("no item has id {0}")]
+    ItemNotFound(i64),
     #[error("database error")]
     Database(#[from] sqlx::Error),
 }

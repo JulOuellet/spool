@@ -61,6 +61,46 @@ impl ItemService {
         let mut conn = self.pool.acquire().await?;
         Ok(list_by_queue_pos(&mut conn).await?)
     }
+
+    pub async fn set_status(&self, id: ItemId, status: Status) -> Result<Item> {
+        let mut conn = self.pool.acquire().await?;
+        update_status(&mut conn, id, status)
+            .await?
+            .ok_or(Error::ItemNotFound(id.0))
+    }
+
+    pub async fn remove(&self, id: ItemId) -> Result<()> {
+        let mut conn = self.pool.acquire().await?;
+        if delete(&mut conn, id).await? {
+            Ok(())
+        } else {
+            Err(Error::ItemNotFound(id.0))
+        }
+    }
+}
+
+async fn update_status(
+    conn: &mut SqliteConnection,
+    id: ItemId,
+    status: Status,
+) -> sqlx::Result<Option<Item>> {
+    sqlx::query_as(
+        "UPDATE items SET status = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+         WHERE id = ? RETURNING *",
+    )
+    .bind(status)
+    .bind(id)
+    .fetch_optional(conn)
+    .await
+}
+
+// Returns whether an item was deleted.
+async fn delete(conn: &mut SqliteConnection, id: ItemId) -> sqlx::Result<bool> {
+    let result = sqlx::query("DELETE FROM items WHERE id = ?")
+        .bind(id)
+        .execute(conn)
+        .await?;
+    Ok(result.rows_affected() > 0)
 }
 
 async fn insert(
@@ -212,6 +252,44 @@ mod tests {
             .map(|item| item.title)
             .collect();
         assert_eq!(titles, ["one-off"]);
+    }
+
+    #[tokio::test]
+    async fn set_status_changes_only_the_status() {
+        let service = ItemService::new(crate::db::test_pool().await);
+        let created = service.create("item", None).await.unwrap();
+
+        let started = service
+            .set_status(created.id, Status::InProgress)
+            .await
+            .unwrap();
+        let unknown = service.set_status(ItemId(99), Status::Done).await;
+
+        assert_eq!(started.status, Status::InProgress);
+        assert_eq!(started.queue_pos, created.queue_pos);
+        assert!(matches!(unknown, Err(Error::ItemNotFound(99))));
+    }
+
+    #[tokio::test]
+    async fn remove_deletes_the_item_and_keeps_the_others_in_place() {
+        let service = ItemService::new(crate::db::test_pool().await);
+        let first = service.create("first", None).await.unwrap();
+        service.create("second", None).await.unwrap();
+
+        service.remove(first.id).await.unwrap();
+        let again = service.remove(first.id).await;
+        let third = service.create("third", None).await.unwrap();
+
+        let positions: Vec<i64> = service
+            .queue()
+            .await
+            .unwrap()
+            .iter()
+            .map(|item| item.queue_pos)
+            .collect();
+        assert_eq!(positions, [2, 3]);
+        assert_eq!(third.queue_pos, 3);
+        assert!(matches!(again, Err(Error::ItemNotFound(_))));
     }
 
     #[tokio::test]

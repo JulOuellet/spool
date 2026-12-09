@@ -3,7 +3,7 @@ use chrono::NaiveDate;
 use clap::{Parser, Subcommand};
 use reqwest::Url;
 use reqwest::blocking::{Client, RequestBuilder, Response};
-use spool_api::items::{CreateItem, ItemView, Status};
+use spool_api::items::{CreateItem, ItemView, SetStatus as SetItemStatus, Status};
 use spool_api::tasks::{self, CreateTask, ListTasks, SetDueDate, SetStatus, TaskView};
 
 const DEFAULT_ADDR: &str = "127.0.0.1:7878";
@@ -32,6 +32,16 @@ enum Command {
     },
     /// Show the queue
     Queue,
+    /// Mark an item as in progress
+    Start { id: i64 },
+    /// Mark an item as done; it stays in the queue until removed
+    Done { id: i64 },
+    /// Mark an item as blocked
+    Block { id: i64 },
+    /// Put an item back to todo
+    Todo { id: i64 },
+    /// Remove an item for good
+    Remove { id: i64 },
     /// Manage tasks, which group work items
     Task {
         #[command(subcommand)]
@@ -121,9 +131,43 @@ fn main() -> anyhow::Result<()> {
                 print_queue(&items, &tasks);
             }
         }
+        Command::Start { id } => set_item_status(&client, &addr, id, Status::InProgress, cli.json)?,
+        Command::Done { id } => set_item_status(&client, &addr, id, Status::Done, cli.json)?,
+        Command::Block { id } => set_item_status(&client, &addr, id, Status::Blocked, cli.json)?,
+        Command::Todo { id } => set_item_status(&client, &addr, id, Status::Todo, cli.json)?,
+        Command::Remove { id } => {
+            send(client.delete(format!("{items_url}/{id}")), &addr)?;
+            if !cli.json {
+                println!("Removed #{id}");
+            }
+        }
         Command::Task { command } => run_task(command, &client, &addr, cli.json)?,
     }
 
+    Ok(())
+}
+
+fn set_item_status(
+    client: &Client,
+    addr: &str,
+    id: i64,
+    status: Status,
+    json: bool,
+) -> anyhow::Result<()> {
+    let url = format!("http://{addr}/items/{id}/status");
+    let response = send(client.put(url).json(&SetItemStatus { status }), addr)?;
+
+    if json {
+        println!("{}", response.text()?);
+    } else {
+        let item: ItemView = response.json()?;
+        println!(
+            "#{} is now {}: {}",
+            item.id,
+            status_label(item.status),
+            item.title
+        );
+    }
     Ok(())
 }
 
