@@ -466,7 +466,10 @@ impl Worker {
                         state.error =
                             Some(result.unwrap_or_else(|| "The manager ran into an error.".into()));
                     }
-                    if !is_error && let Some(session) = &mut state.session {
+                    // Either way Claude Code has the conversation on file by now.
+                    if (!is_error || stopped)
+                        && let Some(session) = &mut state.session
+                    {
                         session.saved = true;
                     }
                 }

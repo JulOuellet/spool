@@ -112,6 +112,14 @@
   // svelte-ignore state_referenced_locally
   let expanded = $state(open)
 
+  // What the tool returned. For a change to a file it only matters when it failed: the
+  // change itself is already shown.
+  const output = $derived(tool?.output?.trim() ?? '')
+  const failed = $derived(tool?.failed ?? false)
+  const isChange = $derived(view.diff !== undefined || view.file !== undefined)
+  const closedOutput = $derived(!isChange && output !== '')
+  const canOpen = $derived(view.code !== undefined || closedOutput)
+
   const fileLines = $derived(view.file?.text.replace(/\n$/, '').split('\n') ?? [])
   const total = $derived(view.diff?.length ?? fileLines.length)
   const hidden = $derived(expanded ? 0 : Math.max(0, total - PREVIEW_LINES))
@@ -135,15 +143,16 @@
 <div class="call">
   <button
     class="line"
-    disabled={!view.code}
-    aria-expanded={view.code ? expanded : undefined}
+    disabled={!canOpen}
+    aria-expanded={canOpen ? expanded : undefined}
     title={view.hint || view.text}
     onclick={() => (expanded = !expanded)}
   >
     {#if view.label}<span class="label">{view.label}</span>{/if}
     <span class="text">{view.text}</span>
     {#if view.note}<span class="note">{view.note}</span>{/if}
-    {#if view.code}<span class="chevron">{expanded ? '▾' : '▸'}</span>{/if}
+    {#if failed}<span class="failed">failed</span>{/if}
+    {#if canOpen}<span class="chevron">{expanded ? '▾' : '▸'}</span>{/if}
   </button>
 
   {#if view.diff}
@@ -153,16 +162,25 @@
         >{/each}</pre>
   {:else if view.file}
     <pre class="details"><code class="hljs">{@html shownFile}</code></pre>
-  {:else if view.code && expanded}
-    <pre class="details" class:wrap={view.code.wrap}><code class="hljs"
-        >{@html highlight(view.code.text, view.code.language)}</code
-      ></pre>
+  {:else if expanded}
+    {#if view.code}
+      <pre class="details" class:wrap={view.code.wrap}><code class="hljs"
+          >{@html highlight(view.code.text, view.code.language)}</code
+        ></pre>
+    {/if}
+    {#if closedOutput}
+      <pre class="details output" class:bad={failed}>{output}</pre>
+    {/if}
   {/if}
 
-  {#if !view.code && total > PREVIEW_LINES}
+  {#if isChange && total > PREVIEW_LINES}
     <button class="more" onclick={() => (expanded = !expanded)}>
       {expanded ? 'Show less' : `Show ${hidden} more line${hidden === 1 ? '' : 's'}`}
     </button>
+  {/if}
+
+  {#if isChange && failed && output}
+    <pre class="details output bad">{output}</pre>
   {/if}
 </div>
 
@@ -222,6 +240,20 @@
     background: var(--bg);
     border: 1px solid var(--border);
     border-radius: 8px;
+  }
+
+  .failed {
+    flex-shrink: 0;
+    color: var(--danger);
+  }
+
+  .output {
+    max-height: 16rem;
+    color: var(--muted);
+  }
+
+  .output.bad {
+    border-color: color-mix(in oklab, var(--danger) 50%, var(--border));
   }
 
   /* Joined to the bottom of the box it expands. */

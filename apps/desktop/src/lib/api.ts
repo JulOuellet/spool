@@ -58,6 +58,9 @@ export interface ChatMessage {
 export interface ToolCall {
   name: string
   input: Record<string, unknown>
+  // What the tool returned; null until it has, and on a call awaiting approval.
+  output: string | null
+  failed: boolean
 }
 
 export interface Approval {
@@ -126,6 +129,7 @@ export const api = {
     request<void>('POST', scoped('/chat/messages', task), { body }),
   answerApproval: (allow: boolean, task: number | null) =>
     request<void>('POST', scoped('/chat/approval', task), { allow }),
+  stop: (task: number | null) => request<void>('POST', scoped('/chat/stop', task)),
   newConversation: (task: number | null) =>
     request<void>('POST', scoped('/chat/conversations', task)),
 }

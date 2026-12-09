@@ -67,14 +67,16 @@ root manager for the whole board and one manager per task; a chat's scope is
   also has a `CLAUDE.md` that belongs to the user and is created once.
 - `chat_sessions` records each conversation and its scope; the newest one of a
   scope is its current one. Finished messages are stored in `chat_messages`
-  (user, manager, tool).
+  (user, manager, tool). A tool message keeps the tool, its input and, once it
+  arrives, its output (cut to 20 000 characters), matched by Claude Code's id for
+  the call.
 - `GET /chat/status` lists what each started manager is doing (busy, asking),
   for the markers in the app.
 - In the app the chat is chosen explicitly and the board follows it, never the
   other way round (`chat.svelte.ts`, `Chat.svelte`).
 - Routes, all taking `?task=<ref or id>` for a task's manager: `GET /chat`,
-  `POST /chat/messages`, `POST /chat/approval`, `POST /chat/conversations`
-  (start a new one). The `chat_changed` and `chat_delta` events carry
+  `POST /chat/messages`, `POST /chat/approval`, `POST /chat/stop` (interrupt the
+  reply in progress), `POST /chat/conversations` (start a new one). The `chat_changed` and `chat_delta` events carry
   `task_id` (`null` for the root manager).
 
 ## Domain layout

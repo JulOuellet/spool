@@ -87,6 +87,11 @@ export function answer(allow: boolean) {
   send(api.answerApproval(allow, chat.task))
 }
 
+// Interrupts the reply the manager is working on.
+export function stop() {
+  send(api.stop(chat.task))
+}
+
 export function newConversation() {
   send(api.newConversation(chat.task))
 }

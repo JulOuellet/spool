@@ -8,6 +8,7 @@
     say,
     selectChat,
     statusOf,
+    stop,
     type ChatSize,
   } from './chat.svelte'
   import type { ChatMessage } from './api'
@@ -188,6 +189,9 @@
         placeholder={chat.busy ? 'The manager is working…' : 'Message the manager…'}
         aria-label="Message the manager"
       ></textarea>
+      {#if chat.busy}
+        <button type="button" class="stop" onclick={stop} title="Interrupt the manager">Stop</button>
+      {/if}
     </form>
   </section>
 </aside>
@@ -491,6 +495,7 @@
   }
 
   form {
+    position: relative;
     padding: 0.8rem 1rem 1rem;
     border-top: 1px solid var(--border);
   }
@@ -505,6 +510,16 @@
     border: 1px solid var(--border);
     border-radius: 10px;
     resize: none;
+  }
+
+  .stop {
+    position: absolute;
+    right: 1.6rem;
+    bottom: 1.7rem;
+    padding: 0.15rem 0.7rem;
+    font-size: 12px;
+    color: var(--danger);
+    border-color: var(--danger);
   }
 
   textarea::placeholder {
