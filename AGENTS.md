@@ -36,8 +36,31 @@ items, statuses, dependencies, archive, delete).
 Clients learn about changes through `GET /events`, a server-sent event stream.
 A layer in `spoold/src/http.rs` emits `board_changed` after every successful
 `POST`, `PUT` or `DELETE`, so new routes need no extra code; clients refetch
-on it. Requests stay plain HTTP in the other direction. The manager chat will
-add its own event types to the same stream.
+on it. Requests stay plain HTTP in the other direction.
+
+## The manager
+
+The manager is a Claude Code process that spoold keeps running
+(`spoold/src/manager.rs`) and that the user chats with in the app.
+
+- spoold starts `claude` in its streaming JSON mode (one JSON document per line
+  on stdin and stdout) when the first message is sent, in its own folder: the
+  `manager` folder next to the database, or `SPOOL_MANAGER_DIR`. `SPOOL_CLAUDE`
+  names another executable; tests use `spoold/tests/fake-claude.sh`.
+- A background task owns the process. Routes talk to it through the `Manager`
+  handle, which sends commands over a channel and reads shared state.
+- The manager acts by running the `spool` CLI like any other agent. `spool`
+  commands run without asking, except `spool task delete`; anything else that
+  Claude Code would ask about becomes an approval the user answers in the app.
+- Its instructions have two layers: `spoold/src/manager_prompt.md`, passed at
+  every start, and a `CLAUDE.md` in its folder that belongs to the user and is
+  created once.
+- Finished messages are stored in `chat_messages` (user, manager, tool). One
+  conversation is current: the one last written to. Clients read it with
+  `GET /chat`, refetch on the `chat_changed` event, and get the reply as it is
+  written through `chat_delta` events.
+- Routes: `POST /chat/messages`, `POST /chat/approval`,
+  `POST /chat/conversations` (start a new one).
 
 ## Domain layout
 

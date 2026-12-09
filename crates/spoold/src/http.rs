@@ -9,6 +9,7 @@ use spool_core::tasks::TaskService;
 use tower_http::cors::CorsLayer;
 
 use crate::events::Events;
+use crate::manager::Manager;
 use crate::routes;
 
 // The Vite dev server, and the origin Tauri serves a bundled app from.
@@ -19,6 +20,7 @@ pub struct AppState {
     pub items: ItemService,
     pub tasks: TaskService,
     pub events: Events,
+    pub manager: Manager,
 }
 
 // Lets a handler ask for just the service it needs with `State<ItemService>`.
@@ -40,10 +42,17 @@ impl FromRef<AppState> for Events {
     }
 }
 
+impl FromRef<AppState> for Manager {
+    fn from_ref(state: &AppState) -> Self {
+        state.manager.clone()
+    }
+}
+
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/events", get(events))
+        .merge(routes::chat::router())
         .merge(routes::items::router())
         .merge(routes::tasks::router())
         .layer(middleware::from_fn_with_state(

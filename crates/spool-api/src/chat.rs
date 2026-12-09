@@ -1,0 +1,55 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SendMessage {
+    pub body: String,
+}
+
+/// The user's answer to the pending approval.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct AnswerApproval {
+    pub allow: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    User,
+    Manager,
+    Tool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MessageView {
+    pub id: i64,
+    pub role: Role,
+    pub body: String,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Something the manager wants to do and may not do without the user's consent.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApprovalView {
+    pub tool: String,
+    /// What it would do, such as the command it would run.
+    pub summary: String,
+}
+
+/// The current conversation with the manager.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatView {
+    pub messages: Vec<MessageView>,
+    /// Whether the manager is working on a reply.
+    pub busy: bool,
+    /// The part of the reply written so far.
+    pub draft: String,
+    pub approval: Option<ApprovalView>,
+    pub error: Option<String>,
+}
+
+/// Payload of the `chat_delta` event: the next piece of the reply being written.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatDelta {
+    pub text: String,
+}

@@ -1,14 +1,18 @@
 mod error;
 mod events;
 mod http;
+mod manager;
 mod routes;
 
 use std::io::IsTerminal;
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use events::Events;
 use http::AppState;
+use manager::Manager;
+use spool_core::chat::ChatService;
 use spool_core::db;
 use spool_core::items::ItemService;
 use spool_core::tasks::TaskService;
@@ -35,10 +39,23 @@ async fn main() -> anyhow::Result<()> {
     info!(%addr, version = env!("CARGO_PKG_VERSION"), "spoold listening");
 
     let events = Events::new();
+    let manager_config = manager::Config {
+        program: std::env::var_os("SPOOL_CLAUDE").unwrap_or_else(|| "claude".into()),
+        dir: manager_dir(&db_path),
+        spool_addr: addr.to_string(),
+    };
+    let manager = Manager::start(
+        manager_config,
+        ChatService::new(pool.clone()),
+        events.clone(),
+    )
+    .await
+    .context("failed to start the manager")?;
     let state = AppState {
         items: ItemService::new(pool.clone()),
         tasks: TaskService::new(pool.clone()),
         events: events.clone(),
+        manager,
     };
 
     axum::serve(listener, http::router(state))
@@ -63,6 +80,14 @@ fn init_tracing() {
         .with_writer(std::io::stderr)
         .with_ansi(std::io::stderr().is_terminal())
         .init();
+}
+
+// The manager's folder sits next to the database unless SPOOL_MANAGER_DIR says otherwise.
+fn manager_dir(db_path: &Path) -> PathBuf {
+    match std::env::var_os("SPOOL_MANAGER_DIR") {
+        Some(dir) => dir.into(),
+        None => db_path.with_file_name("manager"),
+    }
 }
 
 fn listen_addr() -> anyhow::Result<SocketAddr> {
