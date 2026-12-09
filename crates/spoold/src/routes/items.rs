@@ -16,7 +16,7 @@ async fn create(
     State(items): State<ItemService>,
     Json(body): Json<CreateItem>,
 ) -> Result<(StatusCode, Json<ItemView>), ApiError> {
-    let item = items.create(&body.title, None).await?;
+    let item = items.create(&body.title, body.task.as_deref()).await?;
     Ok((StatusCode::CREATED, Json(item_view(item))))
 }
 
@@ -28,6 +28,7 @@ async fn list(State(items): State<ItemService>) -> Result<Json<Vec<ItemView>>, A
 fn item_view(item: core::Item) -> ItemView {
     ItemView {
         id: item.id.0,
+        task_id: item.task_id.map(|id| id.0),
         title: item.title,
         status: status_view(item.status),
         queue_pos: item.queue_pos,

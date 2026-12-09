@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateItem {
     pub title: String,
+    /// The ref or id of the task the item belongs to.
+    pub task: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -18,6 +20,7 @@ pub enum Status {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ItemView {
     pub id: i64,
+    pub task_id: Option<i64>,
     pub title: String,
     pub status: Status,
     pub queue_pos: i64,
@@ -33,6 +36,7 @@ mod tests {
     fn item_view_json_shape() {
         let json = r#"{
             "id": 1,
+            "task_id": 2,
             "title": "review PR",
             "status": "in_progress",
             "queue_pos": 3,

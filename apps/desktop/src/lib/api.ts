@@ -4,6 +4,7 @@ export type Status = 'todo' | 'in_progress' | 'blocked' | 'done'
 
 export interface Item {
   id: number
+  task_id: number | null
   title: string
   status: Status
   queue_pos: number

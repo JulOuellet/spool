@@ -25,6 +25,9 @@ enum Command {
         /// The item's title; quotes are optional
         #[arg(required = true)]
         title: Vec<String>,
+        /// The task the item belongs to, by ref or id
+        #[arg(long)]
+        task: Option<String>,
     },
     /// Show the queue
     Queue,
@@ -67,9 +70,10 @@ fn main() -> anyhow::Result<()> {
     let client = Client::new();
 
     match cli.command {
-        Command::Add { title } => {
+        Command::Add { title, task } => {
             let body = CreateItem {
                 title: title.join(" "),
+                task,
             };
             let response = send(client.post(&items_url).json(&body), &addr)?;
 
@@ -90,7 +94,8 @@ fn main() -> anyhow::Result<()> {
                 println!("{}", response.text()?);
             } else {
                 let items: Vec<ItemView> = response.json()?;
-                print_queue(&items);
+                let tasks: Vec<TaskView> = send(client.get(&tasks_url), &addr)?.json()?;
+                print_queue(&items, &tasks);
             }
         }
         Command::Task {
@@ -150,7 +155,7 @@ fn send(request: RequestBuilder, addr: &str) -> anyhow::Result<Response> {
     bail!("spoold refused the request ({status}): {message}")
 }
 
-fn print_queue(items: &[ItemView]) {
+fn print_queue(items: &[ItemView], tasks: &[TaskView]) {
     if items.is_empty() {
         println!("The queue is empty.");
         return;
@@ -158,12 +163,25 @@ fn print_queue(items: &[ItemView]) {
 
     for item in items {
         println!(
-            "{:>4}  {:<11}  {}",
+            "{:>4}  {:<11}  {:<10}  {}",
             item.id,
             status_label(item.status),
+            task_label(item.task_id, tasks),
             item.title
         );
     }
+}
+
+// A task shows as its ref, or as #id when it has none.
+fn task_label(task_id: Option<i64>, tasks: &[TaskView]) -> String {
+    let Some(task_id) = task_id else {
+        return "-".to_owned();
+    };
+    tasks
+        .iter()
+        .find(|task| task.id == task_id)
+        .and_then(|task| task.reference.clone())
+        .unwrap_or_else(|| format!("#{task_id}"))
 }
 
 fn print_tasks(tasks: &[TaskView]) {
