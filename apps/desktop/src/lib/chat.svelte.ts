@@ -2,6 +2,7 @@
 // is shown at a time: the root manager's, or one task's manager's.
 
 import { api, type Approval, type ChatMessage, type ManagerStatus } from './api'
+import { coalesced } from './coalesce'
 
 // Docked: a panel beside the board, as wide as the user made it. Focus: the whole window.
 export type ChatSize = 'docked' | 'focus'
@@ -37,29 +38,60 @@ export const chat = $state({
   selections: 0,
 })
 
-// Called when the conversation of `taskId` changed (null for the root manager).
-export async function refreshChat(taskId: number | null) {
+// Called when the conversation of `taskId` changed (null for the root manager). A working
+// manager announces changes many times a second, so the reloads are coalesced.
+export function refreshChat(taskId: number | null) {
   refreshStatuses()
-  if (taskId !== chat.task) return
+  if (taskId === chat.task) refreshShown()
+}
+
+const refreshShown = coalesced(async () => {
+  const taskId = chat.task
   try {
     const view = await api.chat(taskId)
     // The user may have switched to another chat while this was loading.
-    if (taskId === chat.task) Object.assign(chat, view)
+    if (taskId !== chat.task) return
+    pendingDraft = ''
+    Object.assign(chat, { ...view, messages: merged(chat.messages, view.messages) })
   } catch {
     // The board already reports that spoold cannot be reached.
   }
+})
+
+// Messages already on screen are kept as the same objects, so that only new ones, and
+// tool calls whose output arrived, are rendered.
+function merged(shown: ChatMessage[], fresh: ChatMessage[]): ChatMessage[] {
+  const known = new Map(shown.map((message) => [message.id, message]))
+  return fresh.map((message) => {
+    const old = known.get(message.id)
+    const same =
+      old && old.tool?.output === message.tool?.output && old.tool?.failed === message.tool?.failed
+    return same ? old : message
+  })
 }
 
-async function refreshStatuses() {
+const refreshStatuses = coalesced(async () => {
   try {
     chat.statuses = await api.chatStatus()
   } catch {
     // As above.
   }
-}
+})
+
+// How often the reply being written is redrawn. Its pieces arrive far more often, and
+// each redraw renders the whole draft.
+const DRAFT_MS = 100
+let pendingDraft = ''
+let draftTimer: ReturnType<typeof setTimeout> | undefined
 
 export function appendDraft(taskId: number | null, text: string) {
-  if (taskId === chat.task) chat.draft += text
+  if (taskId !== chat.task) return
+  pendingDraft += text
+  draftTimer ??= setTimeout(() => {
+    draftTimer = undefined
+    chat.draft += pendingDraft
+    pendingDraft = ''
+  }, DRAFT_MS)
 }
 
 export function statusOf(taskId: number | null): ManagerStatus | undefined {
@@ -72,6 +104,7 @@ export function selectChat(taskId: number | null) {
   chat.selections++
   if (taskId === chat.task) return
   chat.task = taskId
+  pendingDraft = ''
   Object.assign(chat, blank())
   refreshChat(taskId)
 }

@@ -74,6 +74,10 @@ root manager for the whole board and one manager per task; a chat's scope is
   the call.
 - `GET /chat/status` lists what each started manager is doing (busy, asking),
   for the markers in the app.
+- A working manager emits events many times a second, so the app keeps its reloads cheap:
+  they are coalesced (`coalesce.ts`), messages already shown keep their objects and their
+  rendered markdown, the draft is redrawn at most every 100 ms, and a board reload that
+  brought nothing new changes nothing.
 - In the app the chat is chosen explicitly and the board follows it, never the
   other way round (`chat.svelte.ts`, `Chat.svelte`).
 - Routes, all taking `?task=<ref or id>` for a task's manager: `GET /chat`,

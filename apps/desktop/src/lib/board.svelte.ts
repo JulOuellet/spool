@@ -11,6 +11,7 @@ import {
   type TaskView,
 } from './api'
 import { appendDraft, chat, refreshChat } from './chat.svelte'
+import { coalesced } from './coalesce'
 import { addDays, today } from './dates'
 
 export type Status = ItemStatus
@@ -106,9 +107,17 @@ function toItem(item: ItemView): Item {
   }
 }
 
-async function refresh() {
+// What spoold last answered, to tell a reload that changed nothing from one that did.
+let lastLoaded = ''
+
+// Agents change the board in bursts, so the reloads are coalesced.
+const refresh = coalesced(async () => {
   try {
     const [tasks, items, settings] = await Promise.all([api.tasks(), api.items(), api.settings()])
+    board.error = null
+    const loaded = JSON.stringify([tasks, items, settings])
+    if (loaded === lastLoaded) return
+    lastLoaded = loaded
     board.settings = settings
     board.tasks = tasks.map(toTask)
     // Items of archived tasks are not shown.
@@ -121,12 +130,11 @@ async function refresh() {
       .map((item) => itemId(item.id))
       .filter((id) => board.items.some((item) => item.id === id))
     board.loaded = true
-    board.error = null
     ui.layoutVersion++
   } catch {
     board.error = 'Cannot reach spoold. Is it running?'
   }
-}
+})
 
 // Starts following spoold. Returns a function that stops.
 export function connect(): () => void {
@@ -149,6 +157,8 @@ async function send(change: Promise<unknown>) {
   try {
     await change
   } catch (error) {
+    // Reloaded even if spoold's answer is the same: the screen may be ahead of it.
+    lastLoaded = ''
     await refresh()
     const message = error instanceof Error ? error.message : String(error)
     board.error = message
