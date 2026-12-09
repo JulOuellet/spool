@@ -4,6 +4,7 @@
     board,
     findTask,
     nextItem,
+    numeric,
     saveDue,
     setDue,
     taskColor,
@@ -11,6 +12,7 @@
     toggleMenu,
     ui,
   } from './board.svelte'
+  import { statusOf } from './chat.svelte'
   import { addDays, daysBetween, describeDue, formatDay, today } from './dates'
   import { DAY_WIDTH, minTaskWidth } from './layout'
 
@@ -33,6 +35,7 @@
     event.stopPropagation()
     toggleMenu(id, event.currentTarget as Element)
   }
+  const manager = $derived(statusOf(numeric(id)))
   const progress = $derived(items.length === 0 ? 0 : (done / items.length) * 100)
 </script>
 
@@ -41,6 +44,11 @@
     <header>
       <span class="key">{task.key}</span>
       <span class="name">{task.title}</span>
+      {#if manager?.asking}
+        <span class="manager asking" title="Its manager is waiting for your answer">needs you</span>
+      {:else if manager?.busy}
+        <span class="manager" title="Its manager is working">working</span>
+      {/if}
       <button
         class="more nodrag"
         aria-expanded={ui.selected === id}
@@ -126,6 +134,28 @@
     overflow: hidden;
     text-overflow: ellipsis;
     font-weight: 500;
+  }
+
+  .manager {
+    padding: 0 0.45rem;
+    font-size: 12px;
+    color: var(--task);
+    border: 1px solid color-mix(in oklab, var(--task) 50%, transparent);
+    border-radius: 999px;
+    animation: working 1.4s ease-in-out infinite;
+  }
+
+  .manager.asking {
+    color: var(--bg);
+    background: var(--warning);
+    border-color: var(--warning);
+    animation: none;
+  }
+
+  @keyframes working {
+    50% {
+      opacity: 0.45;
+    }
   }
 
   .task.done {

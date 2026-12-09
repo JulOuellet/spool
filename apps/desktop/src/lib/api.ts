@@ -65,6 +65,14 @@ export interface ChatView {
   error: string | null
 }
 
+export interface ManagerStatus {
+  // The task whose manager it is; null for the root manager.
+  task_id: number | null
+  busy: boolean
+  // Whether it is waiting for the user to approve something.
+  asking: boolean
+}
+
 export interface NewTask {
   title: string
   ref: string | null
@@ -72,6 +80,10 @@ export interface NewTask {
   start_date: string | null
   due_date: string | null
   dir: string | null
+}
+
+function scoped(path: string, task: number | null): string {
+  return task === null ? path : `${path}?task=${task}`
 }
 
 export const api = {
@@ -97,10 +109,16 @@ export const api = {
     request<ItemView>('PUT', `/queue/${id}/position`, { position }),
   setDueDate: (taskId: number, due_date: string | null) =>
     request<TaskView>('PUT', `/tasks/${taskId}/due-date`, { due_date }),
-  chat: () => request<ChatView>('GET', '/chat'),
-  say: (body: string) => request<void>('POST', '/chat/messages', { body }),
-  answerApproval: (allow: boolean) => request<void>('POST', '/chat/approval', { allow }),
-  newConversation: () => request<void>('POST', '/chat/conversations'),
+  // In the chat calls, `task` is the id of the task whose manager is meant, or null for
+  // the root manager.
+  chat: (task: number | null) => request<ChatView>('GET', scoped('/chat', task)),
+  chatStatus: () => request<ManagerStatus[]>('GET', '/chat/status'),
+  say: (body: string, task: number | null) =>
+    request<void>('POST', scoped('/chat/messages', task), { body }),
+  answerApproval: (allow: boolean, task: number | null) =>
+    request<void>('POST', scoped('/chat/approval', task), { allow }),
+  newConversation: (task: number | null) =>
+    request<void>('POST', scoped('/chat/conversations', task)),
 }
 
 export interface StreamHandlers {

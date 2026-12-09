@@ -55,6 +55,17 @@ pub struct ChatView {
     pub error: Option<String>,
 }
 
+/// What a manager is doing right now. Managers that have not been spoken to since spoold
+/// started are idle and not listed.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct ManagerStatus {
+    /// The task whose manager it is; `null` for the root manager.
+    pub task_id: Option<i64>,
+    pub busy: bool,
+    /// Whether it is waiting for the user to approve something.
+    pub asking: bool,
+}
+
 /// Payload of the `chat_changed` event: whose conversation changed.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct ChatChanged {

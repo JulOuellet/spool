@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use spool_api::chat::{ApprovalView, ChatView, MessageView, Role as ApiRole};
+use spool_api::chat::{ApprovalView, ChatView, ManagerStatus, MessageView, Role as ApiRole};
 use spool_core::chat::{ChatService, Message, Role, Scope};
 use spool_core::tasks::{Task, TaskService};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
@@ -88,6 +88,22 @@ impl Managers {
         .await?;
         started.insert(scope, manager.clone());
         Ok(manager)
+    }
+
+    /// What every started manager is doing.
+    pub async fn statuses(&self) -> Vec<ManagerStatus> {
+        let started = self.started.lock().await;
+        started
+            .iter()
+            .map(|(scope, manager)| {
+                let state = lock(&manager.state);
+                ManagerStatus {
+                    task_id: scope.task_id().map(|id| id.0),
+                    busy: state.busy,
+                    asking: state.approval.is_some(),
+                }
+            })
+            .collect()
     }
 
     /// Forgets the scope's manager, which ends its process.

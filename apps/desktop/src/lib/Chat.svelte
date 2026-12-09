@@ -1,7 +1,25 @@
 <script lang="ts">
   import { tick } from 'svelte'
-  import { answer, chat, newConversation, say } from './chat.svelte'
+  import { board, numeric, type Task } from './board.svelte'
+  import {
+    answer,
+    chat,
+    newConversation,
+    say,
+    selectChat,
+    statusOf,
+    type ChatSize,
+  } from './chat.svelte'
   import { renderMarkdown } from './markdown'
+
+  const SIZES: [ChatSize, string, string][] = [
+    ['docked', 'Dock', 'A panel beside the board'],
+    ['split', 'Split', 'Half the window'],
+    ['focus', 'Focus', 'The whole window'],
+  ]
+
+  const task = $derived(board.tasks.find((task) => numeric(task.id) === chat.task))
+  const focus = $derived(chat.size === 'focus')
 
   let text = $state('')
   let log = $state<HTMLElement>()
@@ -36,78 +54,252 @@
   }
 </script>
 
-<aside class="chat">
-  <header>
-    <span class="name">Manager</span>
-    <button onclick={newConversation} disabled={chat.busy || chat.messages.length === 0}>
-      New conversation
-    </button>
-    <button onclick={() => (chat.open = false)} title="Hide the chat" aria-label="Hide the chat">
-      ×
-    </button>
-  </header>
-
-  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="log" bind:this={log} {onclick}>
-    {#each chat.messages as message (message.id)}
-      {#if message.role === 'tool'}
-        <div class="tool" title={message.body}>{message.body}</div>
-      {:else if message.role === 'manager'}
-        <div class="message markdown">{@html renderMarkdown(message.body)}</div>
-      {:else}
-        <div class="message user">{message.body}</div>
-      {/if}
-    {:else}
-      {#if !chat.busy}
-        <p class="empty">
-          Ask the manager what is next, or tell it what came up. It works on the board through
-          spool and asks before doing anything else.
-        </p>
-      {/if}
-    {/each}
-
-    {#if chat.draft}
-      <div class="message markdown">{@html renderMarkdown(chat.draft)}</div>
+<!-- One entry of the chat switcher: the root manager when `task` is absent. -->
+{#snippet entry(task?: Task)}
+  {@const id = task ? numeric(task.id) : null}
+  {@const status = statusOf(id)}
+  <button
+    class="entry"
+    aria-pressed={chat.task === id}
+    style:--task={task ? `var(--task-${task.color})` : 'var(--text)'}
+    onclick={() => selectChat(id)}
+    title={task?.title ?? 'The manager of the whole board'}
+  >
+    <span class="key">{task?.key ?? 'Manager'}</span>
+    {#if focus && task}<span class="title">{task.title}</span>{/if}
+    {#if status?.asking}
+      <span class="dot asking" title="Waiting for your answer"></span>
+    {:else if status?.busy}
+      <span class="dot" title="Working"></span>
     {/if}
+  </button>
+{/snippet}
 
-    {#if chat.approval}
-      <div class="approval">
-        <div class="question">The manager wants to run</div>
-        <code>{chat.approval.summary}</code>
-        <div class="buttons">
-          <button class="primary" onclick={() => answer(true)}>Allow</button>
-          <button onclick={() => answer(false)}>Deny</button>
-        </div>
+{#snippet switcher()}
+  {@render entry()}
+  {#each board.tasks as task (task.id)}
+    {@render entry(task)}
+  {/each}
+{/snippet}
+
+<aside class="chat {chat.size}">
+  {#if focus}
+    <nav class="list">{@render switcher()}</nav>
+  {/if}
+
+  <section>
+    <header>
+      <span class="name" title={task?.title}>
+        {task ? `${task.key} · ${task.title}` : 'Manager'}
+      </span>
+      <div class="sizes">
+        {#each SIZES as [size, label, hint] (size)}
+          <button aria-pressed={chat.size === size} onclick={() => (chat.size = size)} title={hint}>
+            {label}
+          </button>
+        {/each}
       </div>
-    {:else if chat.busy && !chat.draft}
-      <div class="working">Working…</div>
+      <button
+        onclick={newConversation}
+        disabled={chat.busy || chat.messages.length === 0}
+        title="Start a new conversation with this manager"
+      >
+        New
+      </button>
+      <button onclick={() => (chat.open = false)} title="Hide the chat" aria-label="Hide the chat">
+        ×
+      </button>
+    </header>
+
+    {#if !focus}
+      <nav class="pills">{@render switcher()}</nav>
     {/if}
 
-    {#if chat.error}
-      <div class="error" role="alert">{chat.error}</div>
-    {/if}
-  </div>
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+    <div class="log" bind:this={log} {onclick}>
+      {#each chat.messages as message (message.id)}
+        {#if message.role === 'tool'}
+          <div class="tool" title={message.body}>{message.body}</div>
+        {:else if message.role === 'manager'}
+          <div class="message markdown">{@html renderMarkdown(message.body)}</div>
+        {:else}
+          <div class="message user">{message.body}</div>
+        {/if}
+      {:else}
+        {#if !chat.busy}
+          <p class="empty">
+            {#if task}
+              This is the manager of {task.key}. It works in the task's folder, hands each item
+              to a subagent and keeps the board current.
+            {:else}
+              Ask the manager what is next, or tell it what came up. It looks after the whole
+              board; each task has its own manager for the work itself.
+            {/if}
+          </p>
+        {/if}
+      {/each}
 
-  <form onsubmit={(event) => (event.preventDefault(), submit())}>
-    <textarea
-      bind:value={text}
-      {onkeydown}
-      rows="3"
-      placeholder={chat.busy ? 'The manager is working…' : 'Message the manager…'}
-      aria-label="Message the manager"
-    ></textarea>
-  </form>
+      {#if chat.draft}
+        <div class="message markdown">{@html renderMarkdown(chat.draft)}</div>
+      {/if}
+
+      {#if chat.approval}
+        <div class="approval">
+          <div class="question">The manager wants to run</div>
+          <code>{chat.approval.summary}</code>
+          <div class="buttons">
+            <button class="primary" onclick={() => answer(true)}>Allow</button>
+            <button onclick={() => answer(false)}>Deny</button>
+          </div>
+        </div>
+      {:else if chat.busy && !chat.draft}
+        <div class="working">Working…</div>
+      {/if}
+
+      {#if chat.error}
+        <div class="error" role="alert">{chat.error}</div>
+      {/if}
+    </div>
+
+    <form onsubmit={(event) => (event.preventDefault(), submit())}>
+      <textarea
+        bind:value={text}
+        {onkeydown}
+        rows="3"
+        placeholder={chat.busy ? 'The manager is working…' : 'Message the manager…'}
+        aria-label="Message the manager"
+      ></textarea>
+    </form>
+  </section>
 </aside>
 
 <style>
   .chat {
-    flex: 0 0 380px;
+    flex: 0 0 400px;
     display: flex;
-    flex-direction: column;
+    min-width: 0;
     min-height: 0;
     font-size: 14px;
     background: var(--surface);
     border-left: 1px solid var(--border);
+  }
+
+  .chat.split {
+    flex-basis: 50%;
+  }
+
+  /* Laid over the board, which stays in place underneath and keeps its view. */
+  .chat.focus {
+    position: absolute;
+    inset: 0;
+    z-index: 30;
+    border-left: none;
+  }
+
+  section {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+  }
+
+  /* In focus the conversation keeps a readable width in the middle of the window. */
+  .focus :is(.log, form) {
+    width: min(100%, 820px);
+    margin: 0 auto;
+    box-sizing: border-box;
+  }
+
+  .list {
+    flex: 0 0 260px;
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    padding: 0.8rem;
+    overflow-y: auto;
+    border-right: 1px solid var(--border);
+  }
+
+  .pills {
+    display: flex;
+    gap: 0.35rem;
+    padding: 0.6rem 1rem;
+    overflow-x: auto;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .entry {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.15rem 0.6rem;
+    font-size: 12px;
+    color: var(--muted);
+    background: transparent;
+    border-radius: 999px;
+  }
+
+  .list .entry {
+    padding: 0.45rem 0.7rem;
+    font-size: 13px;
+    text-align: left;
+    border-color: transparent;
+    border-radius: 8px;
+  }
+
+  .entry .key {
+    font-weight: 600;
+    color: var(--task);
+  }
+
+  .entry .title {
+    flex: 1;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .entry[aria-pressed='true'] {
+    color: var(--text);
+    background: var(--raised);
+    border-color: var(--border);
+  }
+
+  .dot {
+    flex-shrink: 0;
+    width: 7px;
+    height: 7px;
+    margin-left: auto;
+    border-radius: 50%;
+    background: var(--task);
+    animation: pulse 1.4s ease-in-out infinite;
+  }
+
+  .dot.asking {
+    background: var(--warning);
+    animation: none;
+  }
+
+  .sizes {
+    display: flex;
+  }
+
+  .sizes button {
+    border-radius: 0;
+  }
+
+  .sizes button + button {
+    border-left: none;
+  }
+
+  .sizes button:first-child {
+    border-radius: 6px 0 0 6px;
+  }
+
+  .sizes button:last-child {
+    border-radius: 0 6px 6px 0;
   }
 
   header {
@@ -120,7 +312,14 @@
 
   .name {
     flex: 1;
+    overflow: hidden;
     font-weight: 600;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  header button {
+    flex-shrink: 0;
   }
 
   header button {

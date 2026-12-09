@@ -2,7 +2,7 @@ use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use spool_api::chat::{AnswerApproval, ChatScope, ChatView, SendMessage};
+use spool_api::chat::{AnswerApproval, ChatScope, ChatView, ManagerStatus, SendMessage};
 use spool_core::chat::Scope;
 use spool_core::tasks::TaskService;
 
@@ -15,6 +15,7 @@ use crate::manager::{Manager, Managers};
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/chat", get(view))
+        .route("/chat/status", get(statuses))
         .route("/chat/messages", post(say))
         .route("/chat/approval", post(answer))
         .route("/chat/conversations", post(new_conversation))
@@ -26,6 +27,10 @@ async fn view(
 ) -> Result<Json<ChatView>, ApiError> {
     let manager = manager(&state.managers, &state.tasks, scope).await?;
     Ok(Json(manager.view().await?))
+}
+
+async fn statuses(State(managers): State<Managers>) -> Json<Vec<ManagerStatus>> {
+    Json(managers.statuses().await)
 }
 
 // Accepted, not done: the reply arrives later through the event stream.

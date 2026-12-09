@@ -18,6 +18,7 @@
 
 <style>
   .app {
+    position: relative;
     display: flex;
     height: 100%;
   }

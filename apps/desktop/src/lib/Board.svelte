@@ -40,6 +40,7 @@
   const SUMMARY_ZOOM = 0.6
   // The zoom used when flying to a single card.
   const READING_ZOOM = 0.85
+  const RESIZE_SETTLE_MS = 120
   const MENU_WIDTH = 320
   const MENU_GAP = 8
   // Where today sits across the window when the timeline opens.
@@ -63,7 +64,6 @@
   let switching = $state(false)
   let flowReady = $state(false)
   let opened = false
-
   const timeline = $derived(ui.view === 'timeline')
   const far = $derived(viewport.current.zoom < SUMMARY_ZOOM)
   const taskCount = $derived(board.tasks.length)
@@ -103,6 +103,18 @@
   $effect(() => {
     taskCount
     if (opened && untrack(() => timeline)) tick().then(() => showOverview())
+  })
+
+  // The board frames the chosen chat's task (everything, for the root manager) when a chat
+  // is chosen and when the chat changes size. Moving around the board changes nothing here.
+  const chatLayout = $derived(`${chat.selections} ${chat.open} ${chat.size}`)
+  let seenChatLayout = untrack(() => chatLayout)
+  $effect(() => {
+    if (chatLayout === seenChatLayout) return
+    seenChatLayout = chatLayout
+    const task = untrack(() => chat.task)
+    // The canvas needs a moment to measure itself after the board changed width.
+    setTimeout(() => (task === null ? showOverview() : focusTask(`t${task}`)), RESIZE_SETTLE_MS)
   })
 
   onMount(connect)

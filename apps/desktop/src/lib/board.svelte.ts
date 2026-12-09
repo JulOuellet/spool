@@ -48,7 +48,7 @@ export const board = $state({
 export type View = 'timeline' | 'map'
 
 export const ui = $state({
-  view: 'timeline' as View,
+  view: 'map' as View,
   highlighted: null as string | null,
   // The id of the task or item whose menu is open, or the name of another open menu.
   selected: null as string | null,
@@ -61,7 +61,7 @@ export const ui = $state({
 
 const taskId = (id: number) => `t${id}`
 const itemId = (id: number) => `i${id}`
-const numeric = (id: string) => Number(id.slice(1))
+export const numeric = (id: string) => Number(id.slice(1))
 
 function toTask(task: TaskView): Task {
   const from = task.start_date > today() ? task.start_date : today()

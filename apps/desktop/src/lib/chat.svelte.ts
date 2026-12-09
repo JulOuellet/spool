@@ -1,9 +1,12 @@
-// The conversation with the root manager, kept current through spoold's event stream.
-// Task managers' conversations are not shown yet, so their events are ignored.
+// The conversations with the managers, kept current through spoold's event stream. One
+// is shown at a time: the root manager's, or one task's manager's.
 
-import { api, type Approval, type ChatMessage } from './api'
+import { api, type Approval, type ChatMessage, type ManagerStatus } from './api'
 
-export const chat = $state({
+// Docked: a panel beside the board. Split: half the window. Focus: the whole window.
+export type ChatSize = 'docked' | 'split' | 'focus'
+
+const blank = () => ({
   messages: [] as ChatMessage[],
   // Whether the manager is working on a reply.
   busy: false,
@@ -11,21 +14,57 @@ export const chat = $state({
   draft: '',
   approval: null as Approval | null,
   error: null as string | null,
-  // Whether the panel is shown.
-  open: true,
 })
 
+export const chat = $state({
+  // Whose conversation is shown: a task's id, or null for the root manager.
+  task: null as number | null,
+  ...blank(),
+  // What every running manager is doing, for the markers on chats and tasks.
+  statuses: [] as ManagerStatus[],
+  open: true,
+  size: 'docked' as ChatSize,
+  // Counts the times a chat was chosen; the board moves to its task each time.
+  selections: 0,
+})
+
+// Called when the conversation of `taskId` changed (null for the root manager).
 export async function refreshChat(taskId: number | null) {
-  if (taskId !== null) return
+  refreshStatuses()
+  if (taskId !== chat.task) return
   try {
-    Object.assign(chat, await api.chat())
+    const view = await api.chat(taskId)
+    // The user may have switched to another chat while this was loading.
+    if (taskId === chat.task) Object.assign(chat, view)
   } catch {
     // The board already reports that spoold cannot be reached.
   }
 }
 
+async function refreshStatuses() {
+  try {
+    chat.statuses = await api.chatStatus()
+  } catch {
+    // As above.
+  }
+}
+
 export function appendDraft(taskId: number | null, text: string) {
-  if (taskId === null) chat.draft += text
+  if (taskId === chat.task) chat.draft += text
+}
+
+export function statusOf(taskId: number | null): ManagerStatus | undefined {
+  return chat.statuses.find((status) => status.task_id === taskId)
+}
+
+// Shows a manager's conversation. Moving around the board never does this by itself.
+export function selectChat(taskId: number | null) {
+  chat.open = true
+  chat.selections++
+  if (taskId === chat.task) return
+  chat.task = taskId
+  Object.assign(chat, blank())
+  refreshChat(taskId)
 }
 
 async function send(request: Promise<unknown>) {
@@ -40,14 +79,14 @@ export function say(body: string) {
   // Shown as working at once; spoold confirms through the event stream.
   chat.busy = true
   chat.error = null
-  send(api.say(body))
+  send(api.say(body, chat.task))
 }
 
 export function answer(allow: boolean) {
   chat.approval = null
-  send(api.answerApproval(allow))
+  send(api.answerApproval(allow, chat.task))
 }
 
 export function newConversation() {
-  send(api.newConversation())
+  send(api.newConversation(chat.task))
 }

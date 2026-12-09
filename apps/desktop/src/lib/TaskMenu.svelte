@@ -3,11 +3,13 @@
     addItem,
     archiveTask,
     closeMenu,
+    numeric,
     findTask,
     removeTask,
     setTaskDone,
     taskItems,
   } from './board.svelte'
+  import { selectChat } from './chat.svelte'
   import ConfirmButton from './ConfirmButton.svelte'
   import { focus } from './focus'
 
@@ -31,6 +33,9 @@
         <input bind:value={title} placeholder="Add an item…" aria-label="New item" use:focus />
       </form>
       <div class="row">
+      <button onclick={() => (selectChat(numeric(id)), closeMenu())} title="Talk to this task's manager">
+        Chat
+      </button>
         <button onclick={() => (setTaskDone(id, !task.done), closeMenu())}>
           {task.done ? 'Reopen' : 'Mark done'}
         </button>

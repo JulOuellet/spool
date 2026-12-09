@@ -11,6 +11,8 @@ const MIN_COLUMN_GAP = 40
 const ROW_GAP = 18
 const PADDING = 28
 const HEADER = 56
+// Room for a task's summary, which replaces its cards when zoomed out.
+const MIN_TASK_HEIGHT = 270
 // Timeline: weeks shown before the first task and after the last due date.
 const LEADING_DAYS = 7
 const TRAILING_DAYS = 42
@@ -152,7 +154,10 @@ export function buildNodes(view: View): Node[] {
     1,
     ...lanes.flatMap((lane) => lane.columns.map((column) => column.length)),
   )
-  const height = HEADER + PADDING * 2 + maxRows * CARD_HEIGHT + (maxRows - 1) * ROW_GAP
+  const height = Math.max(
+    MIN_TASK_HEIGHT,
+    HEADER + PADDING * 2 + maxRows * CARD_HEIGHT + (maxRows - 1) * ROW_GAP,
+  )
 
   return view === 'timeline' ? timelineNodes(lanes, height) : mapNodes(lanes, height)
 }
