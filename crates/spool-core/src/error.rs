@@ -6,6 +6,8 @@ pub enum Error {
     DueBeforeStart,
     #[error("ref {0:?} is already used by another task")]
     DuplicateRef(String),
+    #[error("no task matches {0:?}")]
+    TaskNotFound(String),
     #[error("database error")]
     Database(#[from] sqlx::Error),
 }

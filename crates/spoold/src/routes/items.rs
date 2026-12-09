@@ -16,7 +16,7 @@ async fn create(
     State(items): State<ItemService>,
     Json(body): Json<CreateItem>,
 ) -> Result<(StatusCode, Json<ItemView>), ApiError> {
-    let item = items.create(&body.title).await?;
+    let item = items.create(&body.title, None).await?;
     Ok((StatusCode::CREATED, Json(item_view(item))))
 }
 

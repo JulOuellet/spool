@@ -90,6 +90,30 @@ async fn list_by_id(conn: &mut SqliteConnection) -> sqlx::Result<Vec<Task>> {
         .await
 }
 
+// A task is named by its ref, or by its id when no ref matches.
+pub(crate) async fn find_id(
+    conn: &mut SqliteConnection,
+    selector: &str,
+) -> sqlx::Result<Option<TaskId>> {
+    let by_ref = sqlx::query_scalar("SELECT id FROM tasks WHERE ref = ?")
+        .bind(selector)
+        .fetch_optional(&mut *conn)
+        .await?;
+    if by_ref.is_some() {
+        return Ok(by_ref);
+    }
+
+    match selector.parse::<i64>() {
+        Ok(id) => {
+            sqlx::query_scalar("SELECT id FROM tasks WHERE id = ?")
+                .bind(id)
+                .fetch_optional(conn)
+                .await
+        }
+        Err(_) => Ok(None),
+    }
+}
+
 async fn insert(
     conn: &mut SqliteConnection,
     reference: Option<&str>,

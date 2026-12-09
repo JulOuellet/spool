@@ -19,6 +19,9 @@ impl IntoResponse for ApiError {
             err @ spool_core::Error::DuplicateRef(_) => {
                 (StatusCode::CONFLICT, err.to_string()).into_response()
             }
+            err @ spool_core::Error::TaskNotFound(_) => {
+                (StatusCode::NOT_FOUND, err.to_string()).into_response()
+            }
             spool_core::Error::Database(err) => {
                 error!(%err, "database error");
                 (StatusCode::INTERNAL_SERVER_ERROR, "internal error").into_response()
