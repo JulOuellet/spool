@@ -63,10 +63,6 @@
 </script>
 
 <section class="dock" class:receiving={ui.draggingOverDock} bind:this={element}>
-  <form onsubmit={submit}>
-    <input bind:value={newTitle} placeholder="Slip something in…" aria-label="New queue item" />
-  </form>
-
   <div class="list" bind:this={list} {onpointermove} {onpointerup} role="list">
     {#each queued as item, index (item.id)}
       <div
@@ -83,7 +79,7 @@
       >
         <div class="origin">
           {findTask(item.taskId)?.key ?? 'one-off'}
-          {#if index === 0}<span>next</span>{/if}
+          {#if index === 0}<span>now</span>{/if}
         </div>
         <div class="title">{item.title}</div>
         {#if item.note}
@@ -105,10 +101,9 @@
     {/each}
   </div>
 
-  <div class="you" title="You work the queue from this end">
-    <div class="avatar"></div>
-    You
-  </div>
+  <form onsubmit={submit}>
+    <input bind:value={newTitle} placeholder="Slip something in…" aria-label="New queue item" />
+  </form>
 </section>
 
 <style>
@@ -174,13 +169,15 @@
     border-color: var(--accent);
   }
 
-  /* The queue flows towards "you" on the right, so the first item sits rightmost. */
+  /* First in the queue sits leftmost; new items arrive on the right, by the input. */
   .list {
     flex: 1;
     display: flex;
-    flex-direction: row-reverse;
     align-items: stretch;
-    gap: 1.6rem;
+    gap: 0.8rem;
+    /* Room for the glow of the first card, which the scrolling would clip. */
+    padding: 4px;
+    margin: -4px;
     overflow-x: auto;
     touch-action: none;
   }
@@ -203,21 +200,32 @@
     user-select: none;
   }
 
-  .card::after {
-    content: '→';
-    position: absolute;
-    right: -1.3rem;
-    top: 50%;
-    translate: 0 -50%;
-    color: var(--muted);
-  }
-
+  /* The one to deal with now. */
   .card.now {
     flex-basis: 230px;
     border-color: var(--task);
+    background: color-mix(in oklab, var(--task) 18%, var(--raised));
+    animation: now 2s ease-in-out infinite;
   }
 
-  .card.active {
+  @keyframes now {
+    0%,
+    100% {
+      box-shadow: 0 0 0 0 color-mix(in oklab, var(--task) 55%, transparent);
+    }
+    50% {
+      box-shadow: 0 0 0 4px color-mix(in oklab, var(--task) 20%, transparent);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .card.now {
+      box-shadow: 0 0 0 3px color-mix(in oklab, var(--task) 35%, transparent);
+      animation: none;
+    }
+  }
+
+  .card.active:not(.now) {
     box-shadow: 0 0 0 3px color-mix(in oklab, var(--task) 25%, transparent);
   }
 
@@ -274,24 +282,5 @@
     margin: auto;
     font-size: 13px;
     color: var(--muted);
-  }
-
-  .you {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 0.3rem;
-    padding-left: 0.4rem;
-    font-size: 12px;
-    font-weight: 500;
-    color: var(--muted);
-  }
-
-  .avatar {
-    width: 34px;
-    height: 34px;
-    border-radius: 50%;
-    background: var(--text);
   }
 </style>
