@@ -6,8 +6,9 @@ use spool_api::items::{CreateItem, ItemView, Status};
 use spool_core::items::{self as core, ItemService};
 
 use crate::error::ApiError;
+use crate::http::AppState;
 
-pub fn router() -> Router<ItemService> {
+pub fn router() -> Router<AppState> {
     Router::new().route("/items", get(list).post(create))
 }
 

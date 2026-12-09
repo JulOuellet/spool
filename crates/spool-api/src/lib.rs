@@ -1,4 +1,5 @@
 pub mod items;
+pub mod tasks;
 
 use serde::{Deserialize, Serialize};
 

@@ -6,8 +6,10 @@ use std::io::IsTerminal;
 use std::net::SocketAddr;
 
 use anyhow::Context;
+use http::AppState;
 use spool_core::db;
 use spool_core::items::ItemService;
+use spool_core::tasks::TaskService;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::info;
@@ -30,7 +32,12 @@ async fn main() -> anyhow::Result<()> {
 
     info!(%addr, version = env!("CARGO_PKG_VERSION"), "spoold listening");
 
-    axum::serve(listener, http::router(ItemService::new(pool.clone())))
+    let state = AppState {
+        items: ItemService::new(pool.clone()),
+        tasks: TaskService::new(pool.clone()),
+    };
+
+    axum::serve(listener, http::router(state))
         .with_graceful_shutdown(shutdown_signal())
         .await
         .context("server error")?;
