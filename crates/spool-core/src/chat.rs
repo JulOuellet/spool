@@ -55,12 +55,19 @@ pub struct Message {
     pub tool_name: Option<String>,
     /// For a tool message: the tool's input as JSON text, which core does not look into.
     pub tool_input: Option<String>,
+    /// For a tool message: Claude Code's id for the call.
+    pub tool_use_id: Option<String>,
+    /// For a tool message: what the tool returned, once it has.
+    pub tool_output: Option<String>,
+    pub tool_failed: bool,
     pub created_at: DateTime<Utc>,
 }
 
 /// A tool the manager used, to be recorded as a message.
 #[derive(Debug, Clone, Copy)]
 pub struct ToolCall<'a> {
+    /// Claude Code's id for the call, by which its output is attached later.
+    pub id: &'a str,
     pub name: &'a str,
     /// The tool's input as JSON text.
     pub input: &'a str,
@@ -112,6 +119,19 @@ impl ChatService {
         Ok(insert(&mut conn, session_id, Role::Tool, call.summary, Some(call)).await?)
     }
 
+    /// Attaches a tool's result to the message that recorded its call. Does nothing when
+    /// the call is not known.
+    pub async fn set_tool_output(
+        &self,
+        session_id: &str,
+        tool_use_id: &str,
+        output: &str,
+        failed: bool,
+    ) -> Result<()> {
+        let mut conn = self.pool.acquire().await?;
+        Ok(update_tool_output(&mut conn, session_id, tool_use_id, output, failed).await?)
+    }
+
     /// The messages of one conversation, oldest first.
     pub async fn history(&self, session_id: &str) -> Result<Vec<Message>> {
         let mut conn = self.pool.acquire().await?;
@@ -158,16 +178,37 @@ async fn insert(
     tool: Option<ToolCall<'_>>,
 ) -> sqlx::Result<Message> {
     sqlx::query_as(
-        "INSERT INTO chat_messages (session_id, role, body, tool_name, tool_input) \
-         VALUES (?, ?, ?, ?, ?) RETURNING *",
+        "INSERT INTO chat_messages (session_id, role, body, tool_name, tool_input, tool_use_id) \
+         VALUES (?, ?, ?, ?, ?, ?) RETURNING *",
     )
     .bind(session_id)
     .bind(role)
     .bind(body)
     .bind(tool.map(|tool| tool.name))
     .bind(tool.map(|tool| tool.input))
+    .bind(tool.map(|tool| tool.id))
     .fetch_one(conn)
     .await
+}
+
+async fn update_tool_output(
+    conn: &mut SqliteConnection,
+    session_id: &str,
+    tool_use_id: &str,
+    output: &str,
+    failed: bool,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE chat_messages SET tool_output = ?, tool_failed = ? \
+         WHERE session_id = ? AND tool_use_id = ?",
+    )
+    .bind(output)
+    .bind(failed)
+    .bind(session_id)
+    .bind(tool_use_id)
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 async fn list_by_id(conn: &mut SqliteConnection, session_id: &str) -> sqlx::Result<Vec<Message>> {
@@ -227,6 +268,7 @@ mod tests {
         let (chat, _) = services().await;
         chat.start_session(Scope::Root, "a").await.unwrap();
         let call = ToolCall {
+            id: "toolu_1",
             name: "Bash",
             input: r#"{"command":"spool queue"}"#,
             summary: "spool queue",
@@ -241,6 +283,41 @@ mod tests {
         assert_eq!(history[0].tool_name.as_deref(), Some("Bash"));
         assert_eq!(history[0].tool_input.as_deref(), Some(call.input));
         assert_eq!(said.tool_name, None);
+    }
+
+    #[tokio::test]
+    async fn a_tool_output_is_attached_to_its_call() {
+        let (chat, _) = services().await;
+        chat.start_session(Scope::Root, "a").await.unwrap();
+        let call = ToolCall {
+            id: "toolu_1",
+            name: "Bash",
+            input: "{}",
+            summary: "cargo test",
+        };
+        chat.append_tool("a", call).await.unwrap();
+        chat.append_tool(
+            "a",
+            ToolCall {
+                id: "toolu_2",
+                ..call
+            },
+        )
+        .await
+        .unwrap();
+
+        chat.set_tool_output("a", "toolu_2", "1 failed", true)
+            .await
+            .unwrap();
+        chat.set_tool_output("a", "unknown", "ignored", false)
+            .await
+            .unwrap();
+        let history = chat.history("a").await.unwrap();
+
+        assert_eq!(history[0].tool_output, None);
+        assert!(!history[0].tool_failed);
+        assert_eq!(history[1].tool_output.as_deref(), Some("1 failed"));
+        assert!(history[1].tool_failed);
     }
 
     #[tokio::test]

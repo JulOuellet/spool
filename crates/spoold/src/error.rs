@@ -36,6 +36,11 @@ impl IntoResponse for ApiError {
             Self::Refused(Refusal::NothingToAnswer) => {
                 (StatusCode::CONFLICT, "the manager is not asking anything").into_response()
             }
+            Self::Refused(Refusal::NotWorking) => (
+                StatusCode::CONFLICT,
+                "the manager is not working on anything",
+            )
+                .into_response(),
             Self::BadRequest(message) => (StatusCode::BAD_REQUEST, message).into_response(),
         }
     }

@@ -3,6 +3,9 @@
 # in its streaming JSON mode.
 while IFS= read -r line; do
     case "$line" in
+    *'"subtype":"interrupt"'*)
+        echo '{"type":"result","subtype":"error_during_execution","is_error":true}'
+        ;;
     *'"behavior":"allow"'*)
         echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Deleted."}]}}'
         echo '{"type":"result","subtype":"success","is_error":false,"result":"Deleted."}'
@@ -27,6 +30,7 @@ while IFS= read -r line; do
         echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"On "}}}'
         echo 'not json at all'
         echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t0","name":"Bash","input":{"command":"spool queue"}}]}}'
+        echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t0","content":"The queue is empty.","is_error":false}]}}'
         echo '{"type":"assistant","message":{"content":[{"type":"text","text":"On it."}]}}'
         echo '{"type":"result","subtype":"success","is_error":false,"result":"On it."}'
         ;;

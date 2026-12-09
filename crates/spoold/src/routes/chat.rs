@@ -18,6 +18,7 @@ pub fn router() -> Router<AppState> {
         .route("/chat/status", get(statuses))
         .route("/chat/messages", post(say))
         .route("/chat/approval", post(answer))
+        .route("/chat/stop", post(stop))
         .route("/chat/conversations", post(new_conversation))
 }
 
@@ -51,6 +52,15 @@ async fn answer(
 ) -> Result<StatusCode, ApiError> {
     let manager = manager(&state.managers, &state.tasks, scope).await?;
     manager.answer(body.allow).await?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn stop(
+    State(state): State<AppState>,
+    Query(scope): Query<ChatScope>,
+) -> Result<StatusCode, ApiError> {
+    let manager = manager(&state.managers, &state.tasks, scope).await?;
+    manager.stop().await?;
     Ok(StatusCode::ACCEPTED)
 }
 

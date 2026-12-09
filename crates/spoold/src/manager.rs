@@ -33,6 +33,8 @@ const SETTINGS: &str =
     r#"{"permissions":{"allow":["Bash(spool:*)"],"ask":["Bash(spool task delete:*)"]}}"#;
 const COMMAND_BUFFER: usize = 16;
 const SUMMARY_LENGTH: usize = 300;
+// A tool can return a whole file or a long log; the chat keeps the beginning.
+const OUTPUT_LENGTH: usize = 20_000;
 
 pub struct Config {
     /// The Claude Code executable.
@@ -50,6 +52,7 @@ pub enum Refusal {
     EmptyMessage,
     Busy,
     NothingToAnswer,
+    NotWorking,
 }
 
 /// Every manager that has been spoken to since spoold started.
@@ -126,6 +129,7 @@ pub struct Manager {
 enum Command {
     Say(String),
     Answer { allow: bool },
+    Stop,
     NewConversation,
 }
 
@@ -134,6 +138,8 @@ enum Command {
 struct State {
     session: Option<Session>,
     busy: bool,
+    /// Whether the user asked to stop the reply being worked on.
+    stopping: bool,
     draft: String,
     approval: Option<Approval>,
     error: Option<String>,
@@ -209,6 +215,8 @@ impl Manager {
                 tool: ApiToolCall {
                     name: approval.tool.clone(),
                     input: approval.input.clone(),
+                    output: None,
+                    failed: false,
                 },
                 summary: approval.summary.clone(),
             }),
@@ -232,6 +240,15 @@ impl Manager {
             return Err(Refusal::NothingToAnswer);
         }
         self.send(Command::Answer { allow }).await;
+        Ok(())
+    }
+
+    /// Interrupts the reply being worked on.
+    pub async fn stop(&self) -> Result<(), Refusal> {
+        if !lock(&self.state).busy {
+            return Err(Refusal::NotWorking);
+        }
+        self.send(Command::Stop).await;
         Ok(())
     }
 
@@ -270,6 +287,7 @@ impl Worker {
                 command = inbox.recv() => match command {
                     Some(Command::Say(body)) => self.say(body).await,
                     Some(Command::Answer { allow }) => self.answer(allow).await,
+                    Some(Command::Stop) => self.stop().await,
                     Some(Command::NewConversation) => self.new_conversation().await,
                     None => break,
                 },
@@ -335,6 +353,26 @@ impl Worker {
         .await;
     }
 
+    /// Asks Claude Code to abandon the turn. It answers with a result line, as at the
+    /// end of any turn, and stays ready for the next message.
+    async fn stop(&mut self) {
+        {
+            let mut state = lock(&self.state);
+            if !state.busy || state.stopping {
+                return;
+            }
+            state.stopping = true;
+            state.approval = None;
+        }
+        self.changed();
+        self.write(json!({
+            "type": "control_request",
+            "request_id": Uuid::new_v4().to_string(),
+            "request": { "subtype": "interrupt" },
+        }))
+        .await;
+    }
+
     async fn new_conversation(&mut self) {
         // Dropping the process ends the old conversation's Claude Code.
         self.claude = None;
@@ -377,8 +415,29 @@ impl Worker {
                             lock(&self.state).draft.clear();
                             self.record(Role::Manager, &text).await;
                         }
-                        Block::ToolUse { name, input } => self.record_tool(&name, &input).await,
+                        Block::ToolUse { id, name, input } => {
+                            self.record_tool(&id, &name, &input).await;
+                        }
                         Block::Other => {}
+                    }
+                }
+                self.changed();
+            }
+            Output::User { message } => {
+                let results = tool_results(&message.content);
+                if results.is_empty() {
+                    return;
+                }
+                let Some(session) = lock(&self.state).session.clone() else {
+                    return;
+                };
+                for result in results {
+                    let saved = self
+                        .chat
+                        .set_tool_output(&session.id, &result.id, &result.output, result.failed)
+                        .await;
+                    if let Err(err) = saved {
+                        error!(%err, "could not save a tool's output");
                     }
                 }
                 self.changed();
@@ -401,10 +460,13 @@ impl Worker {
                     state.busy = false;
                     state.draft.clear();
                     state.approval = None;
-                    if is_error {
+                    // A turn the user stopped ends as an error, which it is not to them.
+                    let stopped = std::mem::take(&mut state.stopping);
+                    if is_error && !stopped {
                         state.error =
                             Some(result.unwrap_or_else(|| "The manager ran into an error.".into()));
-                    } else if let Some(session) = &mut state.session {
+                    }
+                    if !is_error && let Some(session) = &mut state.session {
                         session.saved = true;
                     }
                 }
@@ -428,6 +490,7 @@ impl Worker {
         {
             let mut state = lock(&self.state);
             state.busy = false;
+            state.stopping = false;
             state.draft.clear();
             state.approval = None;
             state.error = Some(message);
@@ -446,11 +509,12 @@ impl Worker {
         }
     }
 
-    async fn record_tool(&mut self, name: &str, input: &Value) {
+    async fn record_tool(&mut self, id: &str, name: &str, input: &Value) {
         let Some(session) = lock(&self.state).session.clone() else {
             return;
         };
         let call = ToolCall {
+            id,
             name,
             input: &input.to_string(),
             summary: &describe(name, input),
@@ -620,13 +684,52 @@ fn describe(tool: &str, input: &Value) -> String {
         Some(command) if tool == "Bash" => command.to_owned(),
         _ => format!("{tool} {input}"),
     };
-    match text.char_indices().nth(SUMMARY_LENGTH) {
+    shortened(text, SUMMARY_LENGTH)
+}
+
+struct ToolResult {
+    id: String,
+    output: String,
+    failed: bool,
+}
+
+/// The tool results in the content of a `user` line, which is how Claude Code reports
+/// what its tools returned. The content is text or a list of blocks, of which only the
+/// `tool_result` ones matter here; a result's own content is again text or text blocks.
+fn tool_results(content: &Value) -> Vec<ToolResult> {
+    let blocks = content.as_array().map(Vec::as_slice).unwrap_or_default();
+    blocks
+        .iter()
+        .filter(|block| block["type"] == "tool_result")
+        .filter_map(|block| {
+            let output = match &block["content"] {
+                Value::String(text) => text.clone(),
+                Value::Array(parts) => parts
+                    .iter()
+                    .filter_map(|part| part["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                _ => String::new(),
+            };
+            Some(ToolResult {
+                id: block["tool_use_id"].as_str()?.to_owned(),
+                output: shortened(output, OUTPUT_LENGTH),
+                failed: block["is_error"].as_bool().unwrap_or(false),
+            })
+        })
+        .collect()
+}
+
+/// `text` cut to at most `length` characters, with a mark where it was cut.
+fn shortened(text: String, length: usize) -> String {
+    match text.char_indices().nth(length) {
         Some((end, _)) => format!("{}…", &text[..end]),
         None => text,
     }
 }
 
 fn message_view(message: Message) -> MessageView {
+    let output = message.tool_output;
     MessageView {
         id: message.id.0,
         role: match message.role {
@@ -641,7 +744,12 @@ fn message_view(message: Message) -> MessageView {
             .zip(message.tool_input)
             .and_then(|(name, input)| {
                 let input = serde_json::from_str(&input).ok()?;
-                Some(ApiToolCall { name, input })
+                Some(ApiToolCall {
+                    name,
+                    input,
+                    output,
+                    failed: message.tool_failed,
+                })
             }),
         created_at: message.created_at,
     }
@@ -658,6 +766,9 @@ enum Output {
     },
     Assistant {
         message: AssistantMessage,
+    },
+    User {
+        message: UserMessage,
     },
     ControlRequest {
         request_id: String,
@@ -697,12 +808,18 @@ struct AssistantMessage {
 }
 
 #[derive(Deserialize)]
+struct UserMessage {
+    content: Value,
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Block {
     Text {
         text: String,
     },
     ToolUse {
+        id: String,
         name: String,
         input: Value,
     },
@@ -788,6 +905,8 @@ mod tests {
         let tool = view.messages[1].tool.as_ref().unwrap();
         assert_eq!(tool.name, "Bash");
         assert_eq!(tool.input["command"], "spool queue");
+        assert_eq!(tool.output.as_deref(), Some("The queue is empty."));
+        assert!(!tool.failed);
     }
 
     #[tokio::test]
@@ -817,6 +936,31 @@ mod tests {
         let view = eventually(&manager, |view| !view.busy).await;
 
         assert_eq!(view.messages.last().unwrap().body, "Deleted.");
+    }
+
+    #[tokio::test]
+    async fn a_reply_can_be_stopped() {
+        let manager = manager_running(FAKE_CLAUDE).await;
+        assert_eq!(manager.stop().await, Err(Refusal::NotWorking));
+
+        manager.say("delete the old task".into()).await.unwrap();
+        eventually(&manager, |view| view.approval.is_some()).await;
+        manager.stop().await.unwrap();
+        let view = eventually(&manager, |view| !view.busy).await;
+
+        assert!(view.approval.is_none());
+        assert_eq!(view.error, None);
+
+        // The manager still answers afterwards.
+        manager.say("hello again".into()).await.unwrap();
+        eventually(&manager, |view| {
+            !view.busy
+                && view
+                    .messages
+                    .last()
+                    .is_some_and(|last| last.body == "On it.")
+        })
+        .await;
     }
 
     #[tokio::test]

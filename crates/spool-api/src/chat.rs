@@ -44,6 +44,9 @@ pub struct MessageView {
 pub struct ToolCall {
     pub name: String,
     pub input: serde_json::Value,
+    /// What the tool returned; absent until it has, and on a call awaiting approval.
+    pub output: Option<String>,
+    pub failed: bool,
 }
 
 /// Something the manager wants to do and may not do without the user's consent.
