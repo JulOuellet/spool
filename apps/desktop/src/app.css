@@ -96,3 +96,54 @@ button[aria-pressed='true'] {
   outline: none;
   border-color: var(--accent);
 }
+
+/* Syntax colours for highlighted code, from the same palette as the rest. */
+.hljs {
+  color: var(--text);
+}
+
+.hljs-comment,
+.hljs-quote,
+.hljs-meta {
+  color: var(--muted);
+  font-style: italic;
+}
+
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-built_in,
+.hljs-literal {
+  color: var(--task-1);
+}
+
+.hljs-string,
+.hljs-regexp,
+.hljs-addition {
+  color: var(--ready);
+}
+
+.hljs-number,
+.hljs-symbol,
+.hljs-variable,
+.hljs-template-variable,
+.hljs-attr,
+.hljs-attribute {
+  color: var(--warning);
+}
+
+.hljs-title,
+.hljs-section,
+.hljs-name,
+.hljs-selector-id,
+.hljs-selector-class {
+  color: var(--accent);
+}
+
+.hljs-type,
+.hljs-params {
+  color: var(--task-5);
+}
+
+.hljs-deletion {
+  color: var(--danger);
+}

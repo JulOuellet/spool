@@ -10,7 +10,9 @@
     statusOf,
     type ChatSize,
   } from './chat.svelte'
+  import type { ChatMessage } from './api'
   import { renderMarkdown } from './markdown'
+  import ToolCall from './ToolCall.svelte'
 
   const SIZES: [ChatSize, string, string][] = [
     ['docked', 'Dock', 'A panel beside the board'],
@@ -20,6 +22,19 @@
 
   const task = $derived(board.tasks.find((task) => numeric(task.id) === chat.task))
   const focus = $derived(chat.size === 'focus')
+
+  // What the manager did between two things it said is shown together, as one block of steps.
+  type Entry = { id: number; message: ChatMessage } | { id: number; steps: ChatMessage[] }
+  const entries = $derived.by(() => {
+    const entries: Entry[] = []
+    for (const message of chat.messages) {
+      const last = entries.at(-1)
+      if (message.role !== 'tool') entries.push({ id: message.id, message })
+      else if (last && 'steps' in last) last.steps.push(message)
+      else entries.push({ id: message.id, steps: [message] })
+    }
+    return entries
+  })
 
   let text = $state('')
   let log = $state<HTMLElement>()
@@ -117,13 +132,17 @@
 
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="log" bind:this={log} {onclick}>
-      {#each chat.messages as message (message.id)}
-        {#if message.role === 'tool'}
-          <div class="tool" title={message.body}>{message.body}</div>
-        {:else if message.role === 'manager'}
-          <div class="message markdown">{@html renderMarkdown(message.body)}</div>
+      {#each entries as entry (entry.id)}
+        {#if 'steps' in entry}
+          <div class="steps">
+            {#each entry.steps as step (step.id)}
+              <ToolCall tool={step.tool} summary={step.body} />
+            {/each}
+          </div>
+        {:else if entry.message.role === 'manager'}
+          <div class="message markdown">{@html renderMarkdown(entry.message.body)}</div>
         {:else}
-          <div class="message user">{message.body}</div>
+          <div class="message user">{entry.message.body}</div>
         {/if}
       {:else}
         {#if !chat.busy}
@@ -145,8 +164,8 @@
 
       {#if chat.approval}
         <div class="approval">
-          <div class="question">The manager wants to run</div>
-          <code>{chat.approval.summary}</code>
+          <div class="question">The manager asks to do this</div>
+          <ToolCall tool={chat.approval.tool} summary={chat.approval.summary} open />
           <div class="buttons">
             <button class="primary" onclick={() => answer(true)}>Allow</button>
             <button onclick={() => answer(false)}>Deny</button>
@@ -423,15 +442,9 @@
   }
 
   /* What the manager did, between what it said. */
-  .tool {
-    overflow: hidden;
-    padding-left: 0.6rem;
-    font:
-      12px ui-monospace,
-      monospace;
-    color: var(--muted);
-    white-space: nowrap;
-    text-overflow: ellipsis;
+  .steps {
+    min-width: 0;
+    padding-left: 0.7rem;
     border-left: 2px solid var(--border);
   }
 
@@ -463,14 +476,6 @@
   .question {
     font-size: 12px;
     color: var(--warning);
-  }
-
-  .approval code {
-    font:
-      12px ui-monospace,
-      monospace;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
   }
 
   .buttons {

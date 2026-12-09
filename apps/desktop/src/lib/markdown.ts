@@ -1,5 +1,16 @@
 import DOMPurify from 'dompurify'
 import { marked } from 'marked'
+import { highlight } from './highlight'
+
+marked.use({
+  renderer: {
+    // Fenced code is highlighted in the language named on the fence.
+    code({ text, lang }) {
+      const language = lang?.trim().split(/\s+/)[0]
+      return `<pre><code class="hljs">${highlight(text, language)}</code></pre>`
+    },
+  },
+})
 
 // Turns the manager's markdown into HTML that is safe to put in the page.
 export function renderMarkdown(text: string): string {

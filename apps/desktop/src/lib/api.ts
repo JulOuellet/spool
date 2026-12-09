@@ -49,11 +49,20 @@ export interface ChatMessage {
   // 'tool' is something the manager did; its body is the command.
   role: 'user' | 'manager' | 'tool'
   body: string
+  // For a tool message, the tool call itself; null on messages from before these were kept.
+  tool: ToolCall | null
   created_at: string
 }
 
+// A use of one of Claude Code's tools. The input's shape depends on the tool.
+export interface ToolCall {
+  name: string
+  input: Record<string, unknown>
+}
+
 export interface Approval {
-  tool: string
+  tool: ToolCall
+  // What it would do, in one line.
   summary: string
 }
 
