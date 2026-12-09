@@ -22,6 +22,7 @@
     ui,
     type View,
   } from './board.svelte'
+  import { chat } from './chat.svelte'
   import { today } from './dates'
   import ItemMenu from './ItemMenu.svelte'
   import ItemNode from './ItemNode.svelte'
@@ -240,6 +241,9 @@
           <button aria-pressed={timeline} onclick={() => switchView('timeline')}>Timeline</button>
           <button aria-pressed={!timeline} onclick={() => switchView('map')}>Map</button>
         </div>
+        {#if !chat.open}
+          <button onclick={() => (chat.open = true)}>Manager</button>
+        {/if}
       </div>
     </Panel>
   </SvelteFlow>

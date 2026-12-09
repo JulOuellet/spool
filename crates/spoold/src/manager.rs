@@ -624,6 +624,13 @@ mod tests {
 
         assert_eq!(view.messages.last().unwrap().body, "Left alone.");
         assert!(view.approval.is_none());
+
+        manager.say("delete it after all".into()).await.unwrap();
+        eventually(&manager, |view| view.approval.is_some()).await;
+        manager.answer(true).await.unwrap();
+        let view = eventually(&manager, |view| !view.busy).await;
+
+        assert_eq!(view.messages.last().unwrap().body, "Deleted.");
     }
 
     #[tokio::test]

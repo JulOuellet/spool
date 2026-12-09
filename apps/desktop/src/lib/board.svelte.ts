@@ -1,6 +1,7 @@
 // The board as the app sees it: spoold's tasks and items, kept current through its event stream.
 
 import { api, subscribe, type ItemStatus, type ItemView, type NewTask, type TaskView } from './api'
+import { appendDraft, refreshChat } from './chat.svelte'
 import { addDays, today } from './dates'
 
 export type Status = ItemStatus
@@ -111,7 +112,12 @@ async function refresh() {
 // Starts following spoold. Returns a function that stops.
 export function connect(): () => void {
   refresh()
-  return subscribe(refresh, () => (board.error = 'Lost the connection to spoold. Retrying…'))
+  return subscribe({
+    onBoard: refresh,
+    onChat: refreshChat,
+    onDelta: appendDraft,
+    onDown: () => (board.error = 'Lost the connection to spoold. Retrying…'),
+  })
 }
 
 // How long a refused change stays on screen.

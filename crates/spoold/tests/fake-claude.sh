@@ -3,7 +3,7 @@
 # in its streaming JSON mode.
 while IFS= read -r line; do
     case "$line" in
-    *control_response*allow*)
+    *'"behavior":"allow"'*)
         echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Deleted."}]}}'
         echo '{"type":"result","subtype":"success","is_error":false,"result":"Deleted."}'
         ;;

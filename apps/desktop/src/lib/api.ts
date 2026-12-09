@@ -37,7 +37,30 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     body: body === undefined ? undefined : JSON.stringify(body),
   })
   if (!response.ok) throw new Error((await response.text()) || `spoold returned ${response.status}`)
-  return response.status === 204 ? (undefined as T) : response.json()
+  // Only some answers carry a body.
+  const text = await response.text()
+  return (text ? JSON.parse(text) : undefined) as T
+}
+
+export interface ChatMessage {
+  id: number
+  // 'tool' is something the manager did; its body is the command.
+  role: 'user' | 'manager' | 'tool'
+  body: string
+  created_at: string
+}
+
+export interface Approval {
+  tool: string
+  summary: string
+}
+
+export interface ChatView {
+  messages: ChatMessage[]
+  busy: boolean
+  draft: string
+  approval: Approval | null
+  error: string | null
 }
 
 export interface NewTask {
@@ -71,14 +94,31 @@ export const api = {
     request<ItemView>('PUT', `/queue/${id}/position`, { position }),
   setDueDate: (taskId: number, due_date: string | null) =>
     request<TaskView>('PUT', `/tasks/${taskId}/due-date`, { due_date }),
+  chat: () => request<ChatView>('GET', '/chat'),
+  say: (body: string) => request<void>('POST', '/chat/messages', { body }),
+  answerApproval: (allow: boolean) => request<void>('POST', '/chat/approval', { allow }),
+  newConversation: () => request<void>('POST', '/chat/conversations'),
 }
 
-// Calls `onChange` when the stream connects (or reconnects) and whenever spoold reports a
-// change, and `onDown` when the connection is lost. The browser reconnects by itself.
-export function subscribe(onChange: () => void, onDown: () => void): () => void {
+export interface StreamHandlers {
+  onBoard: () => void
+  onChat: () => void
+  // The next piece of the reply the manager is writing.
+  onDelta: (text: string) => void
+  onDown: () => void
+}
+
+// Follows spoold's event stream. `onBoard` and `onChat` are also called when the stream
+// connects or reconnects, since changes may have been missed; the browser reconnects by itself.
+export function subscribe(handlers: StreamHandlers): () => void {
   const source = new EventSource(BASE_URL + '/events')
-  source.addEventListener('open', onChange)
-  source.addEventListener('board_changed', onChange)
-  source.addEventListener('error', onDown)
+  source.addEventListener('open', () => {
+    handlers.onBoard()
+    handlers.onChat()
+  })
+  source.addEventListener('board_changed', handlers.onBoard)
+  source.addEventListener('chat_changed', handlers.onChat)
+  source.addEventListener('chat_delta', (event) => handlers.onDelta(JSON.parse(event.data).text))
+  source.addEventListener('error', handlers.onDown)
   return () => source.close()
 }
