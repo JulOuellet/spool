@@ -15,6 +15,7 @@ use spool_api::chat::{
     ApprovalView, ChatView, ManagerStatus, MessageView, Role as ApiRole, ToolCall as ApiToolCall,
 };
 use spool_core::chat::{ChatService, Message, Role, Scope, ToolCall};
+use spool_core::settings::SettingsService;
 use spool_core::tasks::{Task, TaskService};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command as Process};
@@ -55,23 +56,63 @@ pub enum Refusal {
     NotWorking,
 }
 
+/// Works out the folder each manager runs in. Nothing is created or checked here.
+#[derive(Clone)]
+pub struct Folders {
+    config: Arc<Config>,
+    tasks: TaskService,
+    settings: SettingsService,
+}
+
+impl Folders {
+    pub async fn of(&self, scope: Scope) -> spool_core::Result<PathBuf> {
+        match scope {
+            Scope::Root => Ok(self.config.dir.clone()),
+            Scope::Task(id) => {
+                let task = self.tasks.find(&id.0.to_string()).await?;
+                self.of_task(&task).await
+            }
+        }
+    }
+
+    /// The task's own folder, else the default one from the settings, else a folder
+    /// spoold keeps for it.
+    pub async fn of_task(&self, task: &Task) -> spool_core::Result<PathBuf> {
+        if let Some(dir) = &task.dir {
+            return Ok(dir.into());
+        }
+        Ok(match self.settings.load().await?.default_task_dir {
+            Some(dir) => dir.into(),
+            None => self.config.dir.join("tasks").join(task.id.0.to_string()),
+        })
+    }
+}
+
 /// Every manager that has been spoken to since spoold started.
 #[derive(Clone)]
 pub struct Managers {
-    config: Arc<Config>,
+    folders: Folders,
     chat: ChatService,
-    tasks: TaskService,
     events: Events,
     // An async lock, because starting a manager reads the database while holding it.
     started: Arc<tokio::sync::Mutex<HashMap<Scope, Manager>>>,
 }
 
 impl Managers {
-    pub fn new(config: Config, chat: ChatService, tasks: TaskService, events: Events) -> Self {
+    pub fn new(
+        config: Config,
+        chat: ChatService,
+        tasks: TaskService,
+        settings: SettingsService,
+        events: Events,
+    ) -> Self {
         Self {
-            config: Arc::new(config),
+            folders: Folders {
+                config: Arc::new(config),
+                tasks,
+                settings,
+            },
             chat,
-            tasks,
             events,
             started: Arc::default(),
         }
@@ -85,9 +126,8 @@ impl Managers {
         }
         let manager = Manager::start(
             scope,
-            Arc::clone(&self.config),
+            self.folders.clone(),
             self.chat.clone(),
-            self.tasks.clone(),
             self.events.clone(),
         )
         .await?;
@@ -111,6 +151,22 @@ impl Managers {
             .collect()
     }
 
+    pub fn folders(&self) -> &Folders {
+        &self.folders
+    }
+
+    /// To be called when the folder the scope's manager runs in has changed. Claude Code
+    /// files a conversation under the folder it ran in and cannot continue it from
+    /// another one, so the manager starts over.
+    pub async fn moved(&self, scope: Scope) -> spool_core::Result<()> {
+        if self.chat.current_session(scope).await?.is_some() {
+            self.get(scope).await?.new_conversation().await;
+        } else {
+            self.events.chat_changed(scope);
+        }
+        Ok(())
+    }
+
     /// Forgets the scope's manager, which ends its process.
     pub async fn stop(&self, scope: Scope) {
         self.started.lock().await.remove(&scope);
@@ -121,9 +177,11 @@ impl Managers {
 /// handle sends commands to and which ends when the last handle is dropped.
 #[derive(Clone)]
 pub struct Manager {
+    scope: Scope,
     commands: mpsc::Sender<Command>,
     state: Arc<Mutex<State>>,
     chat: ChatService,
+    folders: Folders,
 }
 
 enum Command {
@@ -165,9 +223,8 @@ impl Manager {
     /// itself is only started when the first message is sent.
     async fn start(
         scope: Scope,
-        config: Arc<Config>,
+        folders: Folders,
         chat: ChatService,
-        tasks: TaskService,
         events: Events,
     ) -> spool_core::Result<Self> {
         let session = chat.current_session(scope).await?.map(|session| Session {
@@ -182,9 +239,8 @@ impl Manager {
 
         let worker = Worker {
             scope,
-            config,
+            folders: folders.clone(),
             chat: chat.clone(),
-            tasks,
             events,
             state: Arc::clone(&state),
             claude: None,
@@ -192,9 +248,11 @@ impl Manager {
         tokio::spawn(worker.run(inbox));
 
         Ok(Self {
+            scope,
             commands,
             state,
             chat,
+            folders,
         })
     }
 
@@ -205,9 +263,11 @@ impl Manager {
             Some(session) => self.chat.history(&session.id).await?,
             None => Vec::new(),
         };
+        let dir = self.folders.of(self.scope).await?;
 
         let state = lock(&self.state);
         Ok(ChatView {
+            dir: dir.to_string_lossy().into_owned(),
             messages: messages.into_iter().map(message_view).collect(),
             busy: state.busy,
             draft: state.draft.clone(),
@@ -265,9 +325,8 @@ impl Manager {
 /// The background task's side: owns the Claude Code process.
 struct Worker {
     scope: Scope,
-    config: Arc<Config>,
+    folders: Folders,
     chat: ChatService,
-    tasks: TaskService,
     events: Events,
     state: Arc<Mutex<State>>,
     claude: Option<Claude>,
@@ -558,12 +617,11 @@ impl Worker {
         let (dir, prompt) = match self.scope {
             Scope::Root => (self.root_dir()?, format!("{PROMPT}\n{ROOT_PROMPT}")),
             Scope::Task(id) => {
-                let task = self
-                    .tasks
-                    .find(&id.0.to_string())
-                    .await
-                    .map_err(|err| format!("Could not read the task: {err}"))?;
-                (self.task_dir(&task)?, task_prompt(&task))
+                let unreadable = |err| format!("Could not read the task: {err}");
+                let tasks = &self.folders.tasks;
+                let task = tasks.find(&id.0.to_string()).await.map_err(unreadable)?;
+                let dir = self.folders.of_task(&task).await.map_err(unreadable)?;
+                (self.task_dir(dir)?, task_prompt(&task))
             }
         };
 
@@ -571,7 +629,7 @@ impl Worker {
             .map_err(|err| match err.kind() {
                 io::ErrorKind::NotFound => format!(
                     "Claude Code is not installed: could not run `{}`.",
-                    self.config.program.to_string_lossy()
+                    self.folders.config.program.to_string_lossy()
                 ),
                 _ => format!("Could not start Claude Code: {err}"),
             })
@@ -579,7 +637,7 @@ impl Worker {
 
     /// The root manager's folder, with the user's notes file created on first use.
     fn root_dir(&self) -> Result<PathBuf, String> {
-        let dir = self.config.dir.clone();
+        let dir = self.folders.config.dir.clone();
         let prepared = std::fs::create_dir_all(&dir).and_then(|()| {
             let notes = dir.join("CLAUDE.md");
             if notes.exists() {
@@ -594,22 +652,24 @@ impl Worker {
         }
     }
 
-    /// The task's own folder, or one made for it when it has none.
-    fn task_dir(&self, task: &Task) -> Result<PathBuf, String> {
-        match &task.dir {
-            Some(dir) if Path::new(dir).is_dir() => Ok(dir.into()),
-            Some(dir) => Err(format!("The task's folder does not exist: {dir}")),
-            None => {
-                let dir = self.config.dir.join("tasks").join(task.id.0.to_string());
-                std::fs::create_dir_all(&dir)
-                    .map_err(|err| format!("Could not prepare {}: {err}", dir.display()))?;
-                Ok(dir)
-            }
+    /// A task manager's folder, ready to run in. A folder of spoold's own is made when
+    /// missing; one the user chose has to be there.
+    fn task_dir(&self, dir: PathBuf) -> Result<PathBuf, String> {
+        if dir.starts_with(&self.folders.config.dir) {
+            std::fs::create_dir_all(&dir)
+                .map_err(|err| format!("Could not prepare {}: {err}", dir.display()))?;
+        } else if !dir.is_dir() {
+            return Err(format!(
+                "The task's folder does not exist: {}",
+                dir.display()
+            ));
         }
+        Ok(dir)
     }
 
     fn launch(&self, session: &Session, dir: &Path, prompt: &str) -> io::Result<Claude> {
-        let mut command = Process::new(&self.config.program);
+        let config = &self.folders.config;
+        let mut command = Process::new(&config.program);
         command
             .args(["--print", "--verbose", "--include-partial-messages"])
             .args(["--input-format", "stream-json"])
@@ -629,7 +689,7 @@ impl Worker {
                 &session.id,
             ])
             .current_dir(dir)
-            .env("SPOOL_ADDR", &self.config.spool_addr)
+            .env("SPOOL_ADDR", &config.spool_addr)
             .env("PATH", path_with_spool())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -845,13 +905,38 @@ enum ControlRequest {
 mod tests {
     use std::time::Duration;
 
+    use spool_core::settings::Settings;
     use spool_core::tasks::NewTask;
 
     use super::*;
 
     const FAKE_CLAUDE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-claude.sh");
 
-    async fn managers_running(program: &str) -> (Managers, TaskService) {
+    struct Rig {
+        managers: Managers,
+        tasks: TaskService,
+        settings: SettingsService,
+    }
+
+    impl Rig {
+        async fn task(&self, title: &str, dir: Option<&Path>) -> Task {
+            let new = NewTask {
+                title: title.into(),
+                dir: dir.map(|dir| dir.to_string_lossy().into_owned()),
+                ..NewTask::default()
+            };
+            let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 9).unwrap();
+            self.tasks.create(new, today).await.unwrap()
+        }
+    }
+
+    fn new_folder() -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("spool-test-task-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    async fn managers_running(program: &str) -> Rig {
         let dir = std::env::temp_dir().join(format!("spool-test-{}", Uuid::new_v4()));
         let pool = spool_core::db::open(&dir.join("spool.db")).await.unwrap();
         let config = Config {
@@ -860,13 +945,24 @@ mod tests {
             spool_addr: "127.0.0.1:1".into(),
         };
         let tasks = TaskService::new(pool.clone());
-        let managers = Managers::new(config, ChatService::new(pool), tasks.clone(), Events::new());
-        (managers, tasks)
+        let settings = SettingsService::new(pool.clone());
+        let managers = Managers::new(
+            config,
+            ChatService::new(pool),
+            tasks.clone(),
+            settings.clone(),
+            Events::new(),
+        );
+        Rig {
+            managers,
+            tasks,
+            settings,
+        }
     }
 
     async fn manager_running(program: &str) -> Manager {
-        let (managers, _) = managers_running(program).await;
-        managers.get(Scope::Root).await.unwrap()
+        let rig = managers_running(program).await;
+        rig.managers.get(Scope::Root).await.unwrap()
     }
 
     /// The conversation once `done` holds, checked until it does.
@@ -993,18 +1089,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_task_manager_runs_in_the_task_folder_with_its_own_conversation() {
-        let (managers, tasks) = managers_running(FAKE_CLAUDE).await;
-        let folder = std::env::temp_dir().join(format!("spool-test-task-{}", Uuid::new_v4()));
-        std::fs::create_dir_all(&folder).unwrap();
-        let new = NewTask {
-            title: "export".into(),
-            dir: Some(folder.to_string_lossy().into_owned()),
-            ..NewTask::default()
-        };
-        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 9).unwrap();
-        let task = tasks.create(new, today).await.unwrap();
-        let root = managers.get(Scope::Root).await.unwrap();
-        let export = managers.get(Scope::Task(task.id)).await.unwrap();
+        let rig = managers_running(FAKE_CLAUDE).await;
+        let folder = new_folder();
+        let task = rig.task("export", Some(&folder)).await;
+        let root = rig.managers.get(Scope::Root).await.unwrap();
+        let export = rig.managers.get(Scope::Task(task.id)).await.unwrap();
 
         export.say("where are you?".into()).await.unwrap();
         let view = eventually(&export, |view| !view.busy && view.messages.len() == 2).await;
@@ -1014,20 +1103,60 @@ mod tests {
             reply.ends_with(folder.file_name().unwrap().to_str().unwrap()),
             "{reply}"
         );
+        assert_eq!(view.dir, folder.to_string_lossy());
         assert!(root.view().await.unwrap().messages.is_empty());
     }
 
     #[tokio::test]
-    async fn a_missing_task_folder_is_reported() {
-        let (managers, tasks) = managers_running(FAKE_CLAUDE).await;
-        let new = NewTask {
-            title: "export".into(),
-            dir: Some("/spool-test/no/such/folder".into()),
-            ..NewTask::default()
+    async fn a_task_without_a_folder_runs_in_the_default_one() {
+        let rig = managers_running(FAKE_CLAUDE).await;
+        let folder = new_folder();
+        let task = rig.task("export", None).await;
+        let manager = rig.managers.get(Scope::Task(task.id)).await.unwrap();
+        let kept_by_spoold = manager.view().await.unwrap().dir;
+        assert!(kept_by_spoold.ends_with(&format!("manager/tasks/{}", task.id.0)));
+
+        let settings = Settings {
+            default_task_dir: Some(folder.to_string_lossy().into_owned()),
         };
-        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 9).unwrap();
-        let task = tasks.create(new, today).await.unwrap();
-        let manager = managers.get(Scope::Task(task.id)).await.unwrap();
+        rig.settings.save(settings).await.unwrap();
+        manager.say("where are you?".into()).await.unwrap();
+        let view = eventually(&manager, |view| !view.busy && view.messages.len() == 2).await;
+
+        assert_eq!(view.dir, folder.to_string_lossy());
+        assert!(view.messages[1].body.ends_with(&view.dir), "{view:?}");
+    }
+
+    #[tokio::test]
+    async fn a_manager_whose_folder_changed_starts_over() {
+        let rig = managers_running(FAKE_CLAUDE).await;
+        let task = rig.task("export", Some(&new_folder())).await;
+        let scope = Scope::Task(task.id);
+        let manager = rig.managers.get(scope).await.unwrap();
+        manager.say("hello".into()).await.unwrap();
+        eventually(&manager, |view| !view.busy && !view.messages.is_empty()).await;
+
+        let moved_to = new_folder();
+        let dir = moved_to.to_string_lossy();
+        rig.tasks
+            .set_dir(&task.id.0.to_string(), Some(&dir))
+            .await
+            .unwrap();
+        rig.managers.moved(scope).await.unwrap();
+        let view = eventually(&manager, |view| view.messages.is_empty()).await;
+        assert_eq!(view.dir, dir);
+
+        manager.say("where are you?".into()).await.unwrap();
+        let view = eventually(&manager, |view| !view.busy && view.messages.len() == 2).await;
+        assert!(view.messages[1].body.ends_with(&*dir), "{view:?}");
+    }
+
+    #[tokio::test]
+    async fn a_missing_task_folder_is_reported() {
+        let rig = managers_running(FAKE_CLAUDE).await;
+        let missing = Path::new("/spool-test/no/such/folder");
+        let task = rig.task("export", Some(missing)).await;
+        let manager = rig.managers.get(Scope::Task(task.id)).await.unwrap();
 
         manager.say("hello".into()).await.unwrap();
         let view = eventually(&manager, |view| view.error.is_some()).await;

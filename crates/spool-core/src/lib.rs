@@ -2,6 +2,7 @@ pub mod chat;
 pub mod db;
 pub mod error;
 pub mod items;
+pub mod settings;
 pub mod tasks;
 
 pub use error::{Error, Result};

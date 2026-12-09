@@ -77,17 +77,22 @@ async fn remove(
 }
 
 async fn set_dir(
-    State(tasks): State<TaskService>,
+    State(state): State<AppState>,
     Path(task): Path<String>,
     Json(body): Json<SetDir>,
 ) -> Result<Json<TaskView>, ApiError> {
     check_dir(body.dir.as_deref())?;
-    let task = tasks.set_dir(&task, body.dir.as_deref()).await?;
+    let folders = state.managers.folders();
+    let before = folders.of_task(&state.tasks.find(&task).await?).await?;
+    let task = state.tasks.set_dir(&task, body.dir.as_deref()).await?;
+    if folders.of_task(&task).await? != before {
+        state.managers.moved(Scope::Task(task.id)).await?;
+    }
     Ok(Json(task_view(task)))
 }
 
 // A task's manager is started in its folder, so the folder has to be there.
-fn check_dir(dir: Option<&str>) -> Result<(), ApiError> {
+pub(super) fn check_dir(dir: Option<&str>) -> Result<(), ApiError> {
     let Some(dir) = dir.map(str::trim).filter(|dir| !dir.is_empty()) else {
         return Ok(());
     };

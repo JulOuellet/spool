@@ -5,6 +5,7 @@ use axum::response::{IntoResponse, Response};
 use axum::{Json, Router, routing::get};
 use spool_api::Health;
 use spool_core::items::ItemService;
+use spool_core::settings::SettingsService;
 use spool_core::tasks::TaskService;
 use tower_http::cors::CorsLayer;
 
@@ -19,6 +20,7 @@ const ALLOWED_ORIGINS: [&str; 2] = ["http://localhost:5173", "tauri://localhost"
 pub struct AppState {
     pub items: ItemService,
     pub tasks: TaskService,
+    pub settings: SettingsService,
     pub events: Events,
     pub managers: Managers,
 }
@@ -54,6 +56,7 @@ pub fn router(state: AppState) -> Router {
         .route("/events", get(events))
         .merge(routes::chat::router())
         .merge(routes::items::router())
+        .merge(routes::settings::router())
         .merge(routes::tasks::router())
         .layer(middleware::from_fn_with_state(
             state.clone(),

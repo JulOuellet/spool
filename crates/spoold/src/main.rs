@@ -15,6 +15,7 @@ use manager::Managers;
 use spool_core::chat::ChatService;
 use spool_core::db;
 use spool_core::items::ItemService;
+use spool_core::settings::SettingsService;
 use spool_core::tasks::TaskService;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
@@ -45,15 +46,18 @@ async fn main() -> anyhow::Result<()> {
         spool_addr: addr.to_string(),
     };
     let tasks = TaskService::new(pool.clone());
+    let settings = SettingsService::new(pool.clone());
     let managers = Managers::new(
         manager_config,
         ChatService::new(pool.clone()),
         tasks.clone(),
+        settings.clone(),
         events.clone(),
     );
     let state = AppState {
         items: ItemService::new(pool.clone()),
         tasks,
+        settings,
         events: events.clone(),
         managers,
     };

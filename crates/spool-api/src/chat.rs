@@ -60,6 +60,8 @@ pub struct ApprovalView {
 /// The current conversation with the manager.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatView {
+    /// The folder the manager runs in.
+    pub dir: String,
     pub messages: Vec<MessageView>,
     /// Whether the manager is working on a reply.
     pub busy: bool,

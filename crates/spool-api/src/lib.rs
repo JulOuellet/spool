@@ -1,5 +1,6 @@
 pub mod chat;
 pub mod items;
+pub mod settings;
 pub mod tasks;
 
 use serde::{Deserialize, Serialize};
