@@ -19,6 +19,8 @@ const TIMELINE_ROW_GAP = 36
 const MAP_COLUMN_GAP = 70
 const MAP_TASK_GAP = 60
 const MAP_TASKS_PER_ROW = 2
+// Boxes stay wide enough for a task's header even when it has few items.
+const MAP_MIN_COLUMNS = 3
 
 interface Lane {
   task: Task
@@ -134,7 +136,7 @@ function timelineNodes(lanes: Lane[], height: number): Node[] {
 }
 
 function mapNodes(lanes: Lane[], height: number): Node[] {
-  const maxColumns = Math.max(0, ...lanes.map((lane) => lane.columns.length))
+  const maxColumns = Math.max(MAP_MIN_COLUMNS, ...lanes.map((lane) => lane.columns.length))
   const width = widthFor(maxColumns, MAP_COLUMN_GAP)
 
   return lanes.flatMap((lane, index) => {

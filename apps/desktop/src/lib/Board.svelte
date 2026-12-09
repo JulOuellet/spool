@@ -116,7 +116,8 @@
   // The fixed timeline view: every row visible, today a quarter of the way across.
   function timelineHome(): Viewport {
     const axisHeight = nodes.find((node) => node.id === 'axis')?.height ?? 1
-    const zoom = (height - MARGIN - DOCK_SPACE) / axisHeight
+    // Never magnified: with few tasks the rows keep their natural size.
+    const zoom = Math.min(1, (height - MARGIN - DOCK_SPACE) / axisHeight)
     return {
       x: clampX(width * TODAY_AT - dayToX(today()) * zoom, zoom),
       y: MARGIN + AXIS_HEIGHT * zoom,
@@ -129,7 +130,7 @@
     if (timeline) {
       flow.setViewport(timelineHome(), { duration })
     } else {
-      flow.fitView({ duration, padding })
+      flow.fitView({ duration, padding, maxZoom: 1 })
     }
   }
 

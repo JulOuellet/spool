@@ -115,7 +115,16 @@
     color: var(--task);
   }
 
+  /* In a narrow box the title gives way, so the rest of the header stays inside. */
+  header > * {
+    flex-shrink: 0;
+  }
+
   header .name {
+    flex-shrink: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
     font-weight: 500;
   }
 
