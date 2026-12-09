@@ -1,6 +1,14 @@
 <script lang="ts">
   import { Handle, Position, type NodeProps } from '@xyflow/svelte'
-  import { enqueue, findItem, openDependencies, queuePosition, taskColor, ui } from './board.svelte'
+  import {
+    enqueue,
+    findItem,
+    nearFocus,
+    openDependencies,
+    queuePosition,
+    taskColor,
+    ui,
+  } from './board.svelte'
 
   let { id }: NodeProps = $props()
 
@@ -23,6 +31,10 @@
     class="card {state.kind}"
     class:highlighted={ui.highlighted === id}
     class:selected={ui.selected === id}
+    class:apart={!nearFocus(item)}
+    onpointerenter={() => (ui.hovered = id)}
+    onpointerleave={() => ui.hovered === id && (ui.hovered = null)}
+    role="group"
     style:--task={taskColor(item.taskId)}
   >
     <Handle type="target" position={Position.Left} />
@@ -85,6 +97,11 @@
 
   .card.selected {
     border-color: var(--text);
+  }
+
+  /* Not linked to the item whose dependencies are being looked at. */
+  .card.apart {
+    opacity: 0.25;
   }
 
   .card.highlighted {

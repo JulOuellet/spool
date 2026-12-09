@@ -110,6 +110,18 @@ Board-wide settings are rows in the `settings` table (`spool-core/src/settings.r
 read and saved as one document through `GET` and `PUT /settings`. So far:
 `default_task_dir` (`spool settings`, `spool settings task-dir <path>|--clear`).
 
+## Board layout
+
+`apps/desktop/src/lib/layout.ts` places a task's item cards in columns by dependency
+depth and builds the edges with them (`buildLayout`).
+
+- A dependency that skips columns gets a thin slot in each column it skips, so its edge
+  runs between the cards there. `RouteEdge.svelte` draws the edge through those slots.
+- The slots of each column are reordered to reduce crossings (barycentre sweeps).
+- The edges of one card leave and reach its side spread apart, in the order of where they go.
+- Hovering a card, or opening its menu, lights its own dependencies and dims the rest of
+  its task (`emphasis` and `nearFocus` in `board.svelte.ts`).
+
 ## Domain layout
 
 Each domain is one file in `spool-core/src/`, with `items.rs` as the blueprint:
