@@ -10,6 +10,8 @@ const WIDTH_KEY = 'spool.chat.width'
 const DEFAULT_WIDTH = 400
 
 const blank = () => ({
+  // The folder the manager runs in.
+  dir: '',
   messages: [] as ChatMessage[],
   // Whether the manager is working on a reply.
   busy: false,

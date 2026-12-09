@@ -1,7 +1,15 @@
 // The board as the app sees it: spoold's tasks and items, kept current through its event stream.
 
-import { api, subscribe, type ItemStatus, type ItemView, type NewTask, type TaskView } from './api'
-import { appendDraft, refreshChat } from './chat.svelte'
+import {
+  api,
+  subscribe,
+  type ItemStatus,
+  type ItemView,
+  type NewTask,
+  type Settings,
+  type TaskView,
+} from './api'
+import { appendDraft, chat, refreshChat } from './chat.svelte'
 import { addDays, today } from './dates'
 
 export type Status = ItemStatus
@@ -19,6 +27,8 @@ export interface Task {
   due: string
   hasDue: boolean
   done: boolean
+  // The folder of its own the task's work happens in, if it has one.
+  dir: string | null
 }
 
 export interface Item {
@@ -40,6 +50,7 @@ export const board = $state({
   items: [] as Item[],
   // Ids of the queued items, first to last.
   queue: [] as string[],
+  settings: { default_task_dir: null } as Settings,
   loaded: false,
   error: null as string | null,
 })
@@ -74,6 +85,7 @@ function toTask(task: TaskView): Task {
     due: task.due_date ?? addDays(from, OPEN_ENDED_DAYS),
     hasDue: task.due_date !== null,
     done: task.status === 'done',
+    dir: task.dir,
   }
 }
 
@@ -90,7 +102,8 @@ function toItem(item: ItemView): Item {
 
 async function refresh() {
   try {
-    const [tasks, items] = await Promise.all([api.tasks(), api.items()])
+    const [tasks, items, settings] = await Promise.all([api.tasks(), api.items(), api.settings()])
+    board.settings = settings
     board.tasks = tasks.map(toTask)
     // Items of archived tasks are not shown.
     board.items = items
@@ -112,6 +125,7 @@ async function refresh() {
 // Starts following spoold. Returns a function that stops.
 export function connect(): () => void {
   refresh()
+  refreshChat(chat.task)
   return subscribe({
     onBoard: refresh,
     onChat: refreshChat,
@@ -218,6 +232,14 @@ export function setStatus(id: string, status: Status) {
 
 export function removeItem(id: string) {
   send(api.deleteItem(numeric(id)))
+}
+
+export function setTaskDir(id: string, dir: string | null) {
+  send(api.setTaskDir(numeric(id), dir))
+}
+
+export function saveSettings(settings: Settings) {
+  send(api.saveSettings(settings))
 }
 
 export function setTaskDone(id: string, done: boolean) {

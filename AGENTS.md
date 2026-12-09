@@ -52,8 +52,10 @@ root manager for the whole board and one manager per task; a chat's scope is
 - spoold starts `claude` in its streaming JSON mode (one JSON document per line
   on stdin and stdout) when a manager is first sent a message. The root manager
   runs in the `manager` folder next to the database (or `SPOOL_MANAGER_DIR`); a
-  task manager runs in the task's `dir`, or in `manager/tasks/<id>` when the
-  task has none. `SPOOL_CLAUDE` names another executable; tests use
+  task manager runs in the task's `dir`, else in the default task folder from
+  the settings, else in `manager/tasks/<id>` (`Folders` in `manager.rs`). When
+  that folder changes the manager starts a new conversation, because Claude
+  Code files a conversation under the folder it ran in. `SPOOL_CLAUDE` names another executable; tests use
   `spoold/tests/fake-claude.sh`.
 - `Managers` holds the started managers by scope. Each has a background task
   that owns its process; routes talk to it through a `Manager` handle, which
@@ -78,6 +80,12 @@ root manager for the whole board and one manager per task; a chat's scope is
   `POST /chat/messages`, `POST /chat/approval`, `POST /chat/stop` (interrupt the
   reply in progress), `POST /chat/conversations` (start a new one). The `chat_changed` and `chat_delta` events carry
   `task_id` (`null` for the root manager).
+
+## Settings
+
+Board-wide settings are rows in the `settings` table (`spool-core/src/settings.rs`),
+read and saved as one document through `GET` and `PUT /settings`. So far:
+`default_task_dir`.
 
 ## Domain layout
 

@@ -69,7 +69,14 @@ export interface Approval {
   summary: string
 }
 
+export interface Settings {
+  // The folder a task's manager runs in when the task has none of its own.
+  default_task_dir: string | null
+}
+
 export interface ChatView {
+  // The folder the manager runs in.
+  dir: string
   messages: ChatMessage[]
   busy: boolean
   draft: string
@@ -104,6 +111,10 @@ export const api = {
   createTask: (task: NewTask) => request<TaskView>('POST', '/tasks', task),
   setTaskStatus: (id: number, status: TaskStatus) =>
     request<TaskView>('PUT', `/tasks/${id}/status`, { status }),
+  setTaskDir: (id: number, dir: string | null) =>
+    request<TaskView>('PUT', `/tasks/${id}/dir`, { dir }),
+  settings: () => request<Settings>('GET', '/settings'),
+  saveSettings: (settings: Settings) => request<Settings>('PUT', '/settings', settings),
   deleteTask: (id: number) => request<void>('DELETE', `/tasks/${id}`),
   // `task` is the id of the task the item belongs to; without one the item is a one-off.
   createItem: (title: string, task?: number) =>

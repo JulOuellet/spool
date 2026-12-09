@@ -23,6 +23,10 @@
 
   const task = $derived(board.tasks.find((task) => numeric(task.id) === chat.task))
   const focus = $derived(chat.size === 'focus')
+  // Where a task manager's folder comes from, when it is not the task's own.
+  const dirOrigin = $derived(
+    !task || task.dir ? '' : board.settings.default_task_dir ? 'default' : 'kept by spool',
+  )
 
   // The narrowest the docked chat and the board beside it may get.
   const MIN_WIDTH = 300
@@ -125,9 +129,16 @@
 
   <section>
     <header>
-      <span class="name" title={task?.title}>
-        {task ? `${task.key} · ${task.title}` : 'Manager'}
-      </span>
+      <div class="who">
+        <span class="name" title={task?.title}>
+          {task ? `${task.key} · ${task.title}` : 'Manager'}
+        </span>
+        {#if chat.dir}
+          <span class="dir" title="The folder this manager runs in: {chat.dir}">
+            {chat.dir}{dirOrigin && ` (${dirOrigin})`}
+          </span>
+        {/if}
+      </div>
       <div class="sizes">
         {#each SIZES as [size, label, hint] (size)}
           <button aria-pressed={chat.size === size} onclick={() => (chat.size = size)} title={hint}>
@@ -369,8 +380,24 @@
     border-bottom: 1px solid var(--border);
   }
 
-  .name {
+  .who {
     flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .dir {
+    overflow: hidden;
+    font:
+      11px ui-monospace,
+      monospace;
+    color: var(--muted);
+    /* Shown whole, on a second line if need be: the end of a path is what tells folders apart. */
+    overflow-wrap: anywhere;
+  }
+
+  .name {
     overflow: hidden;
     font-weight: 600;
     white-space: nowrap;
