@@ -1,9 +1,11 @@
 <script lang="ts">
+  import { untrack } from 'svelte'
   import {
     closeMenu,
     findItem,
     removeDependency,
     removeItem,
+    renameItem,
     setStatus,
     type Status,
   } from './board.svelte'
@@ -19,11 +21,21 @@
   ]
 
   const item = $derived(findItem(id))
+  let title = $state(untrack(() => item?.title ?? ''))
+
+  function rename(event: SubmitEvent) {
+    event.preventDefault()
+    if (title.trim() && title.trim() !== item?.title) renameItem(id, title.trim())
+    closeMenu()
+  }
   const dependencies = $derived(item?.dependsOn.map(findItem).filter((dep) => dep !== undefined))
 </script>
 
 {#if item}
   <div class="popover">
+      <form onsubmit={rename}>
+        <input bind:value={title} aria-label="Title" title="Enter saves the new title" required />
+      </form>
       <div class="statuses">
         {#each STATUSES as [status, label] (status)}
           <button aria-pressed={item.status === status} onclick={() => setStatus(id, status)}>

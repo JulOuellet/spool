@@ -152,6 +152,8 @@ Conventions:
   `null` clears one that can be empty. The rules of a new task apply to the result.
 - Colours are a frontend concern, derived from the task id.
 - Item statuses: `todo`, `in_progress`, `blocked`, `done`.
+- An item's title is changed through `PATCH /items/{id}` (`spool edit <id> <title>`).
+  An item cannot move to another task.
 - The queue is an inbox of items that need the user's attention, one row per
   queued item in `queue_entries` (position counted from 1, optional note saying
   why). Status and queue membership are independent.

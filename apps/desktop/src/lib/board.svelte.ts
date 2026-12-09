@@ -7,6 +7,7 @@ import {
   type ItemView,
   type NewTask,
   type Settings,
+  type TaskEdit,
   type TaskView,
 } from './api'
 import { appendDraft, chat, refreshChat } from './chat.svelte'
@@ -19,6 +20,8 @@ export interface Task {
   id: string
   // The ref, or "#id" for a task without one.
   key: string
+  ref: string | null
+  link: string | null
   title: string
   // Index into the --task-N colours in app.css.
   color: number
@@ -80,6 +83,8 @@ function toTask(task: TaskView): Task {
   return {
     id: taskId(task.id),
     key: task.ref ?? `#${task.id}`,
+    ref: task.ref,
+    link: task.link,
     title: task.title,
     color: ((task.id - 1) % TASK_COLORS) + 1,
     start: task.start_date,
@@ -243,6 +248,14 @@ export function setStatus(id: string, status: Status) {
 
 export function removeItem(id: string) {
   send(api.deleteItem(numeric(id)))
+}
+
+export function editTask(id: string, edit: TaskEdit) {
+  send(api.editTask(numeric(id), edit))
+}
+
+export function renameItem(id: string, title: string) {
+  send(api.renameItem(numeric(id), title))
 }
 
 export function setTaskDir(id: string, dir: string | null) {

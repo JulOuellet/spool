@@ -92,6 +92,15 @@ export interface ManagerStatus {
   asking: boolean
 }
 
+// A partial change to a task: what is left out stays as it is, null clears.
+export interface TaskEdit {
+  title?: string
+  ref?: string | null
+  link?: string | null
+  start_date?: string
+  due_date?: string | null
+}
+
 export interface NewTask {
   title: string
   ref: string | null
@@ -120,6 +129,9 @@ export const api = {
   createTask: (task: NewTask) => request<TaskView>('POST', '/tasks', task),
   setTaskStatus: (id: number, status: TaskStatus) =>
     request<TaskView>('PUT', `/tasks/${id}/status`, { status }),
+  editTask: (id: number, edit: TaskEdit) => request<TaskView>('PATCH', `/tasks/${id}`, edit),
+  renameItem: (id: number, title: string) =>
+    request<ItemView>('PATCH', `/items/${id}`, { title }),
   setTaskDir: (id: number, dir: string | null) =>
     request<TaskView>('PUT', `/tasks/${id}/dir`, { dir }),
   settings: () => request<Settings>('GET', '/settings'),

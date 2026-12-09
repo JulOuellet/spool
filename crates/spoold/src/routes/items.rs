@@ -3,7 +3,7 @@ use axum::http::StatusCode;
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use spool_api::items::{
-    AddDependency, CreateItem, Enqueue, ItemView, MoveInQueue, SetStatus, Status,
+    AddDependency, CreateItem, EditItem, Enqueue, ItemView, MoveInQueue, SetStatus, Status,
 };
 use spool_core::items::{self as core, ItemId, ItemService, NewItem, Place};
 
@@ -13,7 +13,7 @@ use crate::http::AppState;
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/items", get(list).post(create))
-        .route("/items/{id}", delete(remove))
+        .route("/items/{id}", delete(remove).patch(edit))
         .route("/items/{id}/status", put(set_status))
         .route("/items/{id}/dependencies", post(add_dependency))
         .route(
@@ -48,6 +48,17 @@ async fn list(State(items): State<ItemService>) -> Result<Json<Vec<ItemView>>, A
 async fn queue(State(items): State<ItemService>) -> Result<Json<Vec<ItemView>>, ApiError> {
     let items = items.queue().await?;
     Ok(Json(items.into_iter().map(item_view).collect()))
+}
+
+async fn edit(
+    State(items): State<ItemService>,
+    Path(id): Path<i64>,
+    Json(body): Json<EditItem>,
+) -> ItemResult {
+    let Some(title) = body.title else {
+        return Err(ApiError::BadRequest("nothing to change".to_owned()));
+    };
+    Ok(Json(item_view(items.rename(ItemId(id), &title).await?)))
 }
 
 async fn set_status(

@@ -10,6 +10,13 @@ pub struct CreateItem {
     pub queue: Option<bool>,
 }
 
+/// A partial change: a field left out stays as it is.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct EditItem {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Enqueue {
     /// Why the item needs attention.

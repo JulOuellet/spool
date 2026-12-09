@@ -97,6 +97,20 @@ impl ItemService {
         Ok(items)
     }
 
+    pub async fn rename(&self, id: ItemId, title: &str) -> Result<Item> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(Error::EmptyTitle);
+        }
+
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        require(&mut tx, id).await?;
+        update_title(&mut tx, id, title).await?;
+        let item = require(&mut tx, id).await?;
+        tx.commit().await?;
+        Ok(item)
+    }
+
     // A done item leaves the queue.
     pub async fn set_status(&self, id: ItemId, status: Status) -> Result<Item> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -235,6 +249,18 @@ async fn insert(
         .bind(task_id)
         .fetch_one(conn)
         .await
+}
+
+async fn update_title(conn: &mut SqliteConnection, id: ItemId, title: &str) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE items SET title = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+         WHERE id = ?",
+    )
+    .bind(title)
+    .bind(id)
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 async fn update_status(
@@ -394,6 +420,21 @@ mod tests {
             title: title.to_owned(),
             ..NewItem::default()
         }
+    }
+
+    #[tokio::test]
+    async fn rename_changes_the_title_and_refuses_a_blank_one() {
+        let service = ItemService::new(crate::db::test_pool().await);
+        let item = service.create(one_off("reveiw PR")).await.unwrap();
+
+        let renamed = service.rename(item.id, " review PR ").await.unwrap();
+
+        assert_eq!(renamed.title, "review PR");
+        assert_eq!(renamed.queue_pos, Some(1));
+        assert!(matches!(
+            service.rename(item.id, "  ").await,
+            Err(Error::EmptyTitle)
+        ));
     }
 
     fn in_task(title: &str, task: &str) -> NewItem {

@@ -6,7 +6,7 @@ use clap::{Parser, Subcommand};
 use reqwest::Url;
 use reqwest::blocking::{Client, RequestBuilder, Response};
 use spool_api::items::{
-    AddDependency, CreateItem, Enqueue, ItemView, SetStatus as SetItemStatus, Status,
+    AddDependency, CreateItem, EditItem, Enqueue, ItemView, SetStatus as SetItemStatus, Status,
 };
 use spool_api::settings::Settings;
 use spool_api::tasks::{
@@ -67,6 +67,13 @@ enum Command {
     Block { id: i64 },
     /// Put an item back to todo
     Todo { id: i64 },
+    /// Change an item's title
+    Edit {
+        id: i64,
+        /// The new title; quotes are optional
+        #[arg(required = true)]
+        title: Vec<String>,
+    },
     /// Remove an item for good
     Remove { id: i64 },
     /// Say that an item must wait for another item of the same task
@@ -278,6 +285,19 @@ fn main() -> anyhow::Result<()> {
         Command::Done { id } => set_item_status(&client, &addr, id, Status::Done, cli.json)?,
         Command::Block { id } => set_item_status(&client, &addr, id, Status::Blocked, cli.json)?,
         Command::Todo { id } => set_item_status(&client, &addr, id, Status::Todo, cli.json)?,
+        Command::Edit { id, title } => {
+            let body = EditItem {
+                title: Some(title.join(" ")),
+            };
+            let response = send(client.patch(format!("{items_url}/{id}")).json(&body), &addr)?;
+
+            if cli.json {
+                println!("{}", response.text()?);
+            } else {
+                let item: ItemView = response.json()?;
+                println!("Changed #{}: {}", item.id, item.title);
+            }
+        }
         Command::Remove { id } => {
             send(client.delete(format!("{items_url}/{id}")), &addr)?;
             if !cli.json {
