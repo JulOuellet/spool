@@ -62,7 +62,7 @@ root manager for the whole board and one manager per task; a chat's scope is
   sends commands over a channel and reads shared state.
 - Permissions: Claude Code's auto mode (it asks only about what it judges
   risky), plus two rules: `spool` commands never ask, except
-  `spool task delete`, which always does. A question becomes an approval the
+  `spool task delete` and `spool settings task-dir`, which always do. A question becomes an approval the
   user answers in the app.
 - Instructions: `manager_prompt.md` (shared) plus `manager_prompt_root.md` or
   `manager_prompt_task.md`, passed at every start. The root manager's folder
@@ -85,7 +85,7 @@ root manager for the whole board and one manager per task; a chat's scope is
 
 Board-wide settings are rows in the `settings` table (`spool-core/src/settings.rs`),
 read and saved as one document through `GET` and `PUT /settings`. So far:
-`default_task_dir`.
+`default_task_dir` (`spool settings`, `spool settings task-dir <path>|--clear`).
 
 ## Domain layout
 

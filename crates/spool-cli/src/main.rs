@@ -8,6 +8,7 @@ use reqwest::blocking::{Client, RequestBuilder, Response};
 use spool_api::items::{
     AddDependency, CreateItem, Enqueue, ItemView, SetStatus as SetItemStatus, Status,
 };
+use spool_api::settings::Settings;
 use spool_api::tasks::{self, CreateTask, ListTasks, SetDir, SetDueDate, SetStatus, TaskView};
 
 const DEFAULT_ADDR: &str = "127.0.0.1:7878";
@@ -80,6 +81,24 @@ enum Command {
     Task {
         #[command(subcommand)]
         command: TaskCommand,
+    },
+    /// Show the settings, or change one
+    Settings {
+        #[command(subcommand)]
+        command: Option<SettingsCommand>,
+    },
+}
+
+#[derive(Subcommand)]
+enum SettingsCommand {
+    /// Set or clear the folder that tasks without one of their own are worked on in
+    TaskDir {
+        /// The folder; a relative path is taken from the current folder
+        #[arg(required_unless_present = "clear", conflicts_with = "clear")]
+        dir: Option<PathBuf>,
+        /// Go back to having no default
+        #[arg(long)]
+        clear: bool,
     },
 }
 
@@ -256,6 +275,7 @@ fn main() -> anyhow::Result<()> {
             }
         }
         Command::Task { command } => run_task(command, &client, &addr, cli.json)?,
+        Command::Settings { command } => run_settings(command, &client, &addr, cli.json)?,
     }
 
     Ok(())
@@ -377,6 +397,33 @@ fn run_task(command: TaskCommand, client: &Client, addr: &str, json: bool) -> an
     } else {
         let task: TaskView = response.json()?;
         println!("{verb} task #{}: {}", task.id, task.title);
+    }
+    Ok(())
+}
+
+fn run_settings(
+    command: Option<SettingsCommand>,
+    client: &Client,
+    addr: &str,
+    json: bool,
+) -> anyhow::Result<()> {
+    let url = format!("http://{addr}/settings");
+    let response = match command {
+        None => send(client.get(&url), addr)?,
+        Some(SettingsCommand::TaskDir { dir, .. }) => {
+            // Settings are saved as one document, so the others are read first and sent back.
+            let mut settings: Settings = send(client.get(&url), addr)?.json()?;
+            settings.default_task_dir = dir.as_deref().map(absolute).transpose()?;
+            send(client.put(&url).json(&settings), addr)?
+        }
+    };
+
+    if json {
+        println!("{}", response.text()?);
+    } else {
+        let settings: Settings = response.json()?;
+        let dir = settings.default_task_dir.as_deref().unwrap_or("(none)");
+        println!("Default task folder: {dir}");
     }
     Ok(())
 }
