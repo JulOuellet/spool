@@ -1,6 +1,7 @@
 <script lang="ts">
   import { flip } from 'svelte/animate'
   import { fade } from 'svelte/transition'
+  import { focus } from './focus'
   import {
     addOneOff,
     board,
@@ -23,6 +24,7 @@
 
   let list: HTMLElement
   let newTitle = $state('')
+  let adding = $state(false)
   let dragging = $state<string | null>(null)
   let moved = false
   // Cards animate into place after a swap; ignore the pointer until they settle.
@@ -99,11 +101,27 @@
     {:else}
       <p class="empty">The queue is empty. Drag a card here, or use its “Queue →” button.</p>
     {/each}
+
+    <!-- Where the next card would land: the end of the queue. -->
+    {#if adding}
+      <form class="ghost" onsubmit={submit}>
+        <input
+          bind:value={newTitle}
+          placeholder="What came up?"
+          aria-label="New queue item"
+          onblur={() => (adding = false)}
+          onkeydown={(event) => event.key === 'Escape' && (adding = false)}
+          use:focus
+        />
+        <span class="hint">Enter adds it to the queue</span>
+      </form>
+    {:else}
+      <button class="ghost" onclick={() => (adding = true)} title="Add something to the queue">
+        +
+      </button>
+    {/if}
   </div>
 
-  <form onsubmit={submit}>
-    <input bind:value={newTitle} placeholder="Slip something in…" aria-label="New queue item" />
-  </form>
 </section>
 
 <style>
@@ -144,20 +162,49 @@
     box-shadow: 0 0 0 4px color-mix(in oklab, var(--accent) 25%, transparent);
   }
 
-  form {
+  /* The outline of a card that is not there yet. */
+  .ghost {
+    flex: 0 0 150px;
     display: flex;
+    flex-direction: column;
     align-items: center;
+    justify-content: center;
+    gap: 0.4rem;
+    box-sizing: border-box;
+    padding: 0.55rem 0.7rem;
+    font-size: 26px;
+    font-weight: 300;
+    color: var(--muted);
+    background: transparent;
+    border: 1.5px dashed var(--border);
+    border-radius: 10px;
+    transition:
+      color 0.15s,
+      border-color 0.15s,
+      background 0.15s;
+  }
+
+  button.ghost:hover {
+    color: var(--text);
+    background: color-mix(in oklab, var(--accent) 6%, transparent);
+    border-color: var(--accent);
+  }
+
+  form.ghost {
+    flex-basis: 190px;
+    align-items: stretch;
+    border-color: var(--accent);
   }
 
   input {
-    width: 11rem;
-    padding: 0.5rem 0.7rem;
+    width: 100%;
+    padding: 0;
     font: inherit;
     font-size: 13px;
-    color: inherit;
+    font-weight: 500;
+    color: var(--text);
     background: transparent;
-    border: 1px dashed var(--border);
-    border-radius: 10px;
+    border: none;
   }
 
   input::placeholder {
@@ -166,15 +213,20 @@
 
   input:focus {
     outline: none;
-    border-color: var(--accent);
   }
 
-  /* First in the queue sits leftmost; new items arrive on the right, by the input. */
+  .hint {
+    font-size: 11px;
+    font-weight: 400;
+  }
+
+  /* The queue flows to the right: the first item, the one to deal with, sits rightmost. */
   .list {
     flex: 1;
     display: flex;
+    flex-direction: row-reverse;
     align-items: stretch;
-    gap: 0.8rem;
+    gap: 1.6rem;
     /* Room for the glow of the first card, which the scrolling would clip. */
     padding: 4px;
     margin: -4px;
@@ -198,6 +250,15 @@
     line-height: 1.3;
     cursor: grab;
     user-select: none;
+  }
+
+  .card:not(.now)::after {
+    content: '→';
+    position: absolute;
+    right: -1.3rem;
+    top: 50%;
+    translate: 0 -50%;
+    color: var(--muted);
   }
 
   /* The one to deal with now. */
@@ -279,7 +340,10 @@
   }
 
   .empty {
-    margin: auto;
+    flex: 1;
+    align-self: center;
+    margin: 0;
+    text-align: center;
     font-size: 13px;
     color: var(--muted);
   }
