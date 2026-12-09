@@ -134,6 +134,9 @@
         <span class="name" title={task?.title}>
           {task ? `${task.key} · ${task.title}` : 'Manager'}
         </span>
+        {#if chat.model}
+          <span class="model" title="The model this manager runs on">{chat.model}</span>
+        {/if}
         {#if chat.dir}
           <span class="dir" title="The folder this manager runs in: {chat.dir}">
             {shortDir(chat.dir)}{dirOrigin && ` (${dirOrigin})`}
@@ -408,6 +411,11 @@
     display: flex;
     flex-direction: column;
     min-width: 0;
+  }
+
+  .model {
+    font-size: 11px;
+    color: var(--muted);
   }
 
   .dir {

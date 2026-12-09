@@ -215,6 +215,8 @@ struct State {
     draft: String,
     approval: Option<Approval>,
     error: Option<String>,
+    /// The model Claude Code last said it is running on; unknown until it has started.
+    model: Option<String>,
 }
 
 #[derive(Clone)]
@@ -295,6 +297,7 @@ impl Manager {
                 summary: approval.summary.clone(),
             }),
             error: state.error.clone(),
+            model: state.model.clone(),
         })
     }
 
@@ -481,7 +484,21 @@ impl Worker {
                 lock(&self.state).draft.push_str(&text);
                 self.events.chat_delta(self.scope, text);
             }
-            Output::Assistant { message } => {
+            Output::System { model: Some(model) } => {
+                lock(&self.state).model = Some(model);
+                self.changed();
+            }
+            Output::System { model: None } => {}
+            Output::Assistant {
+                message,
+                parent_tool_use_id,
+            } => {
+                // A subagent's messages name the subagent's model, not the manager's.
+                if parent_tool_use_id.is_none()
+                    && let Some(model) = message.model.filter(|model| !model.starts_with('<'))
+                {
+                    lock(&self.state).model = Some(model);
+                }
                 for block in message.content {
                     match block {
                         Block::Text { text } => {
@@ -826,8 +843,13 @@ enum Output {
     StreamEvent {
         event: StreamEvent,
     },
+    // Written when a session starts, and for other notices that name no model.
+    System {
+        model: Option<String>,
+    },
     Assistant {
         message: AssistantMessage,
+        parent_tool_use_id: Option<String>,
     },
     User {
         message: UserMessage,
@@ -866,6 +888,8 @@ enum Delta {
 
 #[derive(Deserialize)]
 struct AssistantMessage {
+    // `<synthetic>` on the messages Claude Code writes itself.
+    model: Option<String>,
     content: Vec<Block>,
 }
 
@@ -1000,6 +1024,20 @@ mod tests {
         assert_eq!(tool.input["command"], "spool queue");
         assert_eq!(tool.output.as_deref(), Some("The queue is empty."));
         assert!(!tool.failed);
+    }
+
+    #[tokio::test]
+    async fn the_model_is_the_one_the_manager_last_answered_with() {
+        let manager = manager_running(FAKE_CLAUDE).await;
+        assert_eq!(manager.view().await.unwrap().model, None);
+
+        manager.say("what is next?".into()).await.unwrap();
+        let view = eventually(&manager, |view| !view.busy && view.messages.len() == 3).await;
+        assert_eq!(view.model.as_deref(), Some("claude-test-1"));
+
+        manager.say("switch".into()).await.unwrap();
+        let view = eventually(&manager, |view| !view.busy && view.messages.len() == 5).await;
+        assert_eq!(view.model.as_deref(), Some("claude-test-2"));
     }
 
     #[tokio::test]

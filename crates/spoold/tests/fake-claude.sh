@@ -21,12 +21,18 @@ while IFS= read -r line; do
     *crash*)
         exit 1
         ;;
+    *switch*)
+        echo '{"type":"assistant","parent_tool_use_id":"t9","message":{"model":"claude-subagent-1","content":[]}}'
+        echo '{"type":"assistant","message":{"model":"<synthetic>","content":[]}}'
+        echo '{"type":"assistant","parent_tool_use_id":null,"message":{"model":"claude-test-2","content":[{"type":"text","text":"Switched."}]}}'
+        echo '{"type":"result","subtype":"success","is_error":false,"result":"Switched."}'
+        ;;
     *where*)
         echo '{"type":"assistant","message":{"content":[{"type":"text","text":"In '"$PWD"'"}]}}'
         echo '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
         ;;
     *)
-        echo '{"type":"system","subtype":"init","session_id":"x"}'
+        echo '{"type":"system","subtype":"init","session_id":"x","model":"claude-test-1"}'
         echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"On "}}}'
         echo 'not json at all'
         echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t0","name":"Bash","input":{"command":"spool queue"}}]}}'

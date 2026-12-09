@@ -69,6 +69,8 @@ pub struct ChatView {
     pub draft: String,
     pub approval: Option<ApprovalView>,
     pub error: Option<String>,
+    /// The model the manager runs on; `null` until Claude Code has started and said so.
+    pub model: Option<String>,
 }
 
 /// What a manager is doing right now. Managers that have not been spoken to since spoold
