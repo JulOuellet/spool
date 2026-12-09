@@ -64,8 +64,16 @@ Conventions:
 ## Data model decisions
 
 - A task groups work items and is never in the queue itself. Items without a
-  task are allowed. Tasks arrive in a later migration that adds `task_id` to
+  task are allowed. Linking is still to come: a migration adding `task_id` to
   `items`.
+- Task statuses: `open`, `done`, `archived`, set by hand. Progress
+  (not started, in progress, blocked) is derived from a task's items, never
+  stored.
+- A task's `ref` is an optional, unique short key (such as a Jira epic key).
+  The Rust field is `reference` because `ref` is a keyword.
+- Dates without a time (`start_date`, `due_date`) are `YYYY-MM-DD` text and
+  `NaiveDate` in Rust. Core has no clock: callers pass today's local date.
+- Colours are a frontend concern, derived from the task id.
 - Item statuses: `todo`, `in_progress`, `blocked`, `done`.
 - One main queue ordered by `queue_pos`; position is the priority. A paused
   item keeps its position. Done items stay visible until removed by hand.
