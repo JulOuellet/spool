@@ -107,3 +107,7 @@ SPOOL_DB=/tmp/spool-dev.db SPOOL_ADDR=127.0.0.1:7999 cargo run -p spoold
 ```
 
 Use `SPOOL_DB` when running locally so the real database is not touched.
+
+The desktop app runs with `cargo tauri dev` from `apps/desktop/` and talks to
+spoold on `127.0.0.1:7878`. Set `VITE_SPOOL_URL` to point it at a spoold on
+another port, for example one started on a scratch database.

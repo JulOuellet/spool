@@ -2,14 +2,14 @@
   import { flip } from 'svelte/animate'
   import { fade } from 'svelte/transition'
   import {
-    addOrphan,
+    addOneOff,
     board,
     complete,
-    dequeue,
     findItem,
     findTask,
+    markHandled,
     moveInQueue,
-    start,
+    saveQueuePosition,
     taskColor,
     ui,
   } from './board.svelte'
@@ -31,7 +31,7 @@
   function submit(event: SubmitEvent) {
     event.preventDefault()
     const title = newTitle.trim()
-    if (title) addOrphan(title)
+    if (title) addOneOff(title)
     newTitle = ''
   }
 
@@ -56,6 +56,7 @@
   }
 
   function onpointerup() {
+    if (dragging && moved) saveQueuePosition(dragging)
     if (dragging && !moved) onselect(dragging)
     dragging = null
   }
@@ -82,18 +83,21 @@
       >
         <div class="origin">
           {findTask(item.taskId)?.key ?? 'one-off'}
-          {#if index === 0}<span>{item.status === 'in_progress' ? 'now' : 'next'}</span>{/if}
+          {#if index === 0}<span>next</span>{/if}
         </div>
         <div class="title">{item.title}</div>
+        {#if item.note}
+          <div class="note" title={item.note}>{item.note}</div>
+        {/if}
         <div class="actions">
-          {#if index === 0}
-            {#if item.status === 'in_progress'}
-              <button class="primary" onclick={() => complete(item.id)}>Done</button>
-            {:else}
-              <button class="primary" onclick={() => start(item.id)}>Start</button>
-            {/if}
-          {/if}
-          <button onclick={() => dequeue(item.id)} title="Remove from queue">Remove</button>
+          <button
+            class="primary"
+            onclick={() => markHandled(item.id)}
+            title="Dealt with: take it out of the queue"
+          >
+            Handled
+          </button>
+          <button onclick={() => complete(item.id)} title="Mark the item as done">Done</button>
         </div>
       </div>
     {:else}
@@ -108,6 +112,16 @@
 </section>
 
 <style>
+  .note {
+    overflow: hidden;
+    padding-left: 0.5rem;
+    font-size: 0.75rem;
+    color: var(--warning);
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    border-left: 2px solid var(--warning);
+  }
+
   .dock {
     position: absolute;
     left: 1rem;

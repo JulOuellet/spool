@@ -12,6 +12,7 @@
     if (!item) return { kind: 'todo', label: '' }
     if (item.status === 'done') return { kind: 'done', label: 'done' }
     if (item.status === 'in_progress') return { kind: 'active', label: 'in progress' }
+    if (item.status === 'blocked') return { kind: 'waiting', label: 'blocked' }
     if (waitingOn > 0) return { kind: 'waiting', label: `waiting on ${waitingOn}` }
     return { kind: 'ready', label: 'ready' }
   })

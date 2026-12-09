@@ -1,7 +1,7 @@
 import type { Edge, Node } from '@xyflow/svelte'
 import { MarkerType } from '@xyflow/svelte'
 import { board, findItem, taskItems, type Item, type Task, type View } from './board.svelte'
-import { addDays, daysBetween, startOfWeek } from './dates'
+import { addDays, daysBetween, startOfWeek, today } from './dates'
 
 export const DAY_WIDTH = 70
 export const CARD_WIDTH = 210
@@ -33,12 +33,12 @@ interface Box {
 }
 
 export function timelineStart(): string {
-  const earliest = board.tasks.map((task) => task.start).sort()[0]
+  const earliest = board.tasks.map((task) => task.start).sort()[0] ?? today()
   return startOfWeek(addDays(earliest, -LEADING_DAYS))
 }
 
 export function timelineDays(): number {
-  const latest = board.tasks.map((task) => task.due).sort().at(-1)!
+  const latest = board.tasks.map((task) => task.due).sort().at(-1) ?? today()
   return daysBetween(timelineStart(), latest) + TRAILING_DAYS
 }
 
@@ -63,7 +63,9 @@ function columnsOf(taskId: string): Item[][] {
   return columns
 }
 
-function widthFor(columnCount: number, gap: number): number {
+function widthFor(columns: number, gap: number): number {
+  // An empty task is drawn as wide as a task with one card.
+  const columnCount = Math.max(columns, 1)
   return PADDING * 2 + columnCount * CARD_WIDTH + (columnCount - 1) * gap
 }
 
@@ -132,7 +134,7 @@ function timelineNodes(lanes: Lane[], height: number): Node[] {
 }
 
 function mapNodes(lanes: Lane[], height: number): Node[] {
-  const maxColumns = Math.max(...lanes.map((lane) => lane.columns.length))
+  const maxColumns = Math.max(0, ...lanes.map((lane) => lane.columns.length))
   const width = widthFor(maxColumns, MAP_COLUMN_GAP)
 
   return lanes.flatMap((lane, index) => {
@@ -144,7 +146,10 @@ function mapNodes(lanes: Lane[], height: number): Node[] {
 
 export function buildNodes(view: View): Node[] {
   const lanes = board.tasks.map((task) => ({ task, columns: columnsOf(task.id) }))
-  const maxRows = Math.max(...lanes.flatMap((lane) => lane.columns.map((column) => column.length)))
+  const maxRows = Math.max(
+    1,
+    ...lanes.flatMap((lane) => lane.columns.map((column) => column.length)),
+  )
   const height = HEADER + PADDING * 2 + maxRows * CARD_HEIGHT + (maxRows - 1) * ROW_GAP
 
   return view === 'timeline' ? timelineNodes(lanes, height) : mapNodes(lanes, height)

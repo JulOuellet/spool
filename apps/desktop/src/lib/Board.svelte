@@ -8,9 +8,9 @@
     type Viewport,
   } from '@xyflow/svelte'
   import '@xyflow/svelte/dist/style.css'
-  import { tick, untrack } from 'svelte'
+  import { onMount, tick, untrack } from 'svelte'
   import AxisNode from './AxisNode.svelte'
-  import { enqueue, nextItem, ui, type View } from './board.svelte'
+  import { board, connect, enqueue, nextItem, ui, type View } from './board.svelte'
   import { today } from './dates'
   import ItemNode from './ItemNode.svelte'
   import { AXIS_HEIGHT, buildEdges, buildNodes, CARD_HEIGHT, CARD_WIDTH, dayToX } from './layout'
@@ -61,11 +61,14 @@
 
   // The opening view needs both the canvas and the window size, which arrive separately.
   $effect(() => {
-    if (flowReady && width > 0 && height > 0 && !opened) {
+    if (flowReady && board.loaded && width > 0 && height > 0 && !opened) {
       opened = true
-      untrack(() => showOverview(0))
+      // Wait for the loaded tasks to be laid out before framing them.
+      tick().then(() => requestAnimationFrame(() => showOverview(0)))
     }
   })
+
+  onMount(connect)
 
   // Keeps the timeline from being scrolled past its first or last day.
   function clampX(x: number, zoom: number): number {
@@ -187,6 +190,12 @@
     </Panel>
   </SvelteFlow>
 
+  {#if board.error}
+    <p class="notice" role="alert">{board.error}</p>
+  {:else if board.loaded && board.tasks.length === 0}
+    <p class="notice">No tasks yet. Create one with <code>spool task add</code>.</p>
+  {/if}
+
   <QueueDock bind:element={dock} onselect={focusItem} />
 </div>
 
@@ -228,6 +237,24 @@
   button:disabled {
     opacity: 0;
     pointer-events: none;
+  }
+
+  .notice {
+    position: absolute;
+    top: 4rem;
+    left: 50%;
+    margin: 0;
+    padding: 0.5rem 1rem;
+    color: var(--muted);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    transform: translateX(-50%);
+  }
+
+  .notice[role='alert'] {
+    color: var(--danger);
+    border-color: var(--danger);
   }
 
   .views {

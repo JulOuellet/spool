@@ -1,6 +1,15 @@
 <script lang="ts">
   import { NodeResizeControl, ResizeControlVariant, type NodeProps } from '@xyflow/svelte'
-  import { board, findTask, nextItem, setDue, taskColor, taskItems, ui } from './board.svelte'
+  import {
+    board,
+    findTask,
+    nextItem,
+    saveDue,
+    setDue,
+    taskColor,
+    taskItems,
+    ui,
+  } from './board.svelte'
   import { addDays, daysBetween, describeDue, formatDay, today } from './dates'
   import { DAY_WIDTH, minTaskWidth } from './layout'
 
@@ -11,8 +20,12 @@
   const done = $derived(items.filter((item) => item.status === 'done').length)
   const queued = $derived(items.filter((item) => board.queue.includes(item.id)).length)
   const next = $derived(nextItem(id))
-  const daysLeft = $derived(task ? daysBetween(today(), task.due) : 0)
+  const daysLeft = $derived(task?.hasDue ? daysBetween(today(), task.due) : Infinity)
   const urgency = $derived(daysLeft < 0 ? 'overdue' : daysLeft <= 3 ? 'soon' : '')
+  const dueText = $derived(
+    task?.hasDue ? `${formatDay(task.due)} · ${describeDue(task.due)}` : 'no due date',
+  )
+  const progress = $derived(items.length === 0 ? 0 : (done / items.length) * 100)
 </script>
 
 {#if task}
@@ -20,17 +33,17 @@
     <header>
       <span class="key">{task.key}</span>
       <span class="name">{task.title}</span>
-      <span class="due {urgency}">{formatDay(task.due)} · {describeDue(task.due)}</span>
+      <span class="due {urgency}">{dueText}</span>
       <span class="count">{done}/{items.length}</span>
     </header>
 
     <div class="summary">
       <div class="top">
         <span class="key">{task.key}</span>
-        <span class="due {urgency}">{formatDay(task.due)} · {describeDue(task.due)}</span>
+        <span class="due {urgency}">{dueText}</span>
       </div>
       <div class="name">{task.title}</div>
-      <div class="bar"><div style:width="{(done / items.length) * 100}%"></div></div>
+      <div class="bar"><div style:width="{progress}%"></div></div>
       <div class="facts">
         {done} of {items.length} done{queued > 0 ? ` · ${queued} in queue` : ''}
       </div>
@@ -49,7 +62,10 @@
         variant={ResizeControlVariant.Line}
         minWidth={minTaskWidth(id)}
         onResize={(_, { width }) => setDue(id, addDays(task.start, Math.round(width / DAY_WIDTH)))}
-        onResizeEnd={() => ui.layoutVersion++}
+        onResizeEnd={() => {
+          saveDue(id)
+          ui.layoutVersion++
+        }}
       />
     {/if}
   </div>
