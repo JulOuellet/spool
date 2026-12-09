@@ -2,6 +2,10 @@
 pub enum Error {
     #[error("title must not be empty")]
     EmptyTitle,
+    #[error("due date is before start date")]
+    DueBeforeStart,
+    #[error("ref {0:?} is already used by another task")]
+    DuplicateRef(String),
     #[error("database error")]
     Database(#[from] sqlx::Error),
 }

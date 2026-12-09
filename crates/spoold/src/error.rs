@@ -13,8 +13,11 @@ impl From<spool_core::Error> for ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         match self.0 {
-            err @ spool_core::Error::EmptyTitle => {
+            err @ (spool_core::Error::EmptyTitle | spool_core::Error::DueBeforeStart) => {
                 (StatusCode::BAD_REQUEST, err.to_string()).into_response()
+            }
+            err @ spool_core::Error::DuplicateRef(_) => {
+                (StatusCode::CONFLICT, err.to_string()).into_response()
             }
             spool_core::Error::Database(err) => {
                 error!(%err, "database error");
