@@ -81,6 +81,22 @@ root manager for the whole board and one manager per task; a chat's scope is
   reply in progress), `POST /chat/conversations` (start a new one). The `chat_changed` and `chat_delta` events carry
   `task_id` (`null` for the root manager).
 
+## Terminals
+
+Each chat also has a terminal: a shell (`$SHELL`) that spoold runs in a
+pseudo-terminal in the folder of that chat's manager (`spoold/src/terminal.rs`).
+It is separate from the manager's Claude Code process.
+
+- `GET /terminal?task=&cols=&rows=` upgrades to a WebSocket. Output arrives as
+  binary frames; the client sends `ClientMessage` (input, resize) as JSON text.
+- Only the app may connect: the route checks the `Origin` header against
+  `ALLOWED_ORIGINS`, because CORS does not cover WebSockets.
+- A shell starts when its terminal is first opened and keeps running unseen; the
+  last 256 KiB of output are replayed to whoever opens it again. It ends with
+  spoold, when its task is deleted, or when its folder changes.
+- In the app: `Terminal.svelte` (xterm.js), shown in the chat panel in place of
+  the conversation (`chat.mode`).
+
 ## Settings
 
 Board-wide settings are rows in the `settings` table (`spool-core/src/settings.rs`),

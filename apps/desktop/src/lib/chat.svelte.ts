@@ -28,6 +28,8 @@ export const chat = $state({
   // What every running manager is doing, for the markers on chats and tasks.
   statuses: [] as ManagerStatus[],
   open: true,
+  // What the panel shows: the conversation with the manager, or a shell in its folder.
+  mode: 'chat' as 'chat' | 'terminal',
   size: 'docked' as ChatSize,
   // Of the docked panel, in pixels; remembered between visits.
   width: Number(localStorage.getItem(WIDTH_KEY)) || DEFAULT_WIDTH,

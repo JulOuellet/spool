@@ -14,6 +14,7 @@
   } from './chat.svelte'
   import type { ChatMessage } from './api'
   import { renderMarkdown } from './markdown'
+  import Terminal from './Terminal.svelte'
   import ToolCall from './ToolCall.svelte'
 
   const SIZES: [ChatSize, string, string][] = [
@@ -140,6 +141,22 @@
         {/if}
       </div>
       <div class="sizes">
+        <button
+          aria-pressed={chat.mode === 'chat'}
+          onclick={() => (chat.mode = 'chat')}
+          title="The conversation with the manager"
+        >
+          Chat
+        </button>
+        <button
+          aria-pressed={chat.mode === 'terminal'}
+          onclick={() => (chat.mode = 'terminal')}
+          title="A shell in this manager's folder"
+        >
+          Terminal
+        </button>
+      </div>
+      <div class="sizes">
         {#each SIZES as [size, label, hint] (size)}
           <button aria-pressed={chat.size === size} onclick={() => (chat.size = size)} title={hint}>
             {label}
@@ -148,7 +165,7 @@
       </div>
       <button
         onclick={newConversation}
-        disabled={chat.busy || chat.messages.length === 0}
+        disabled={chat.mode === 'terminal' || chat.busy || chat.messages.length === 0}
         title="Clear this chat: the manager starts over with no memory of the conversation"
       >
         Clear
@@ -162,6 +179,11 @@
       <nav class="pills">{@render switcher()}</nav>
     {/if}
 
+    {#if chat.mode === 'terminal'}
+      {#key chat.task}
+        <Terminal task={chat.task} />
+      {/key}
+    {:else}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="log" bind:this={log} {onclick}>
       {#each entries as entry (entry.id)}
@@ -224,6 +246,7 @@
         <button type="button" class="stop" onclick={stop} title="Interrupt the manager">Stop</button>
       {/if}
     </form>
+    {/if}
   </section>
 </aside>
 

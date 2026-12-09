@@ -101,6 +101,15 @@ export interface NewTask {
   dir: string | null
 }
 
+// Where the WebSocket of a chat's terminal is, for a terminal of that many columns and rows.
+export function terminalUrl(task: number | null, cols: number, rows: number): string {
+  const url = new URL(BASE_URL.replace(/^http/, 'ws') + '/terminal')
+  if (task !== null) url.searchParams.set('task', String(task))
+  url.searchParams.set('cols', String(cols))
+  url.searchParams.set('rows', String(rows))
+  return url.toString()
+}
+
 function scoped(path: string, task: number | null): string {
   return task === null ? path : `${path}?task=${task}`
 }
