@@ -1,6 +1,7 @@
 <script lang="ts">
-  // One thing a manager did or wants to do: a line saying what, which opens to show the
-  // details when there are any (the diff of an edit, the content of a new file, …).
+  // One thing a manager did or wants to do: a line saying what, with its details when there
+  // are any. Changes to files (a diff, a new file) show their first lines straight away
+  // and can be expanded; other details (a long command, …) stay closed until asked for.
   import { diffLines } from 'diff'
   import type { ToolCall } from './api'
   import { highlight, languageOf } from './highlight'
@@ -19,8 +20,11 @@
     // Shown after the text, such as the size of a change.
     note?: string
     hint?: string
-    // `wrap` breaks long lines, for commands, where the end matters as much as the start.
-    code?: { html: string; wrap?: boolean }
+    // Closed until asked for. `wrap` breaks long lines, for commands, where the end
+    // matters as much as the start.
+    code?: { text: string; language?: string; wrap?: boolean }
+    // Shown from the start, cut to the first lines.
+    file?: { text: string; language?: string }
     diff?: Line[]
   }
 
@@ -56,7 +60,7 @@
           label: '$',
           text: command,
           hint: text(input.description),
-          code: long ? { html: highlight(command, 'bash'), wrap: true } : undefined,
+          code: long ? { text: command, language: 'bash', wrap: true } : undefined,
         }
       }
       case 'Edit': {
@@ -74,9 +78,9 @@
         return {
           label: 'Write',
           text: shortPath(path),
-          note: `${content.split('\n').length} lines`,
+          note: `${content.replace(/\n$/, '').split('\n').length} lines`,
           hint: path,
-          code: { html: highlight(content, languageOf(path)) },
+          file: { text: content, language: languageOf(path) },
         }
       }
       case 'Read':
@@ -89,7 +93,7 @@
         return {
           label: 'Subagent',
           text: text(input.description),
-          code: input.prompt ? { html: highlight(text(input.prompt)) } : undefined,
+          code: input.prompt ? { text: text(input.prompt) } : undefined,
         }
       case 'WebSearch':
         return { label: 'Web', text: text(input.query) }
@@ -100,32 +104,65 @@
     }
   })
 
-  const hasDetails = $derived(view.code !== undefined || view.diff !== undefined)
+  // How much of a change is shown before it is expanded.
+  const PREVIEW_LINES = 8
+  // Unchanged lines kept above the first change in a preview.
+  const LEAD_LINES = 2
+
   // svelte-ignore state_referenced_locally
   let expanded = $state(open)
+
+  const fileLines = $derived(view.file?.text.replace(/\n$/, '').split('\n') ?? [])
+  const total = $derived(view.diff?.length ?? fileLines.length)
+  const hidden = $derived(expanded ? 0 : Math.max(0, total - PREVIEW_LINES))
+
+  // A preview starts just above the first change, not at unchanged lines.
+  const shownDiff = $derived.by(() => {
+    const lines = view.diff ?? []
+    if (expanded || lines.length <= PREVIEW_LINES) return lines
+    const firstChange = Math.max(
+      0,
+      lines.findIndex((line) => line.sign !== ' '),
+    )
+    const start = Math.min(Math.max(0, firstChange - LEAD_LINES), lines.length - PREVIEW_LINES)
+    return lines.slice(start, start + PREVIEW_LINES)
+  })
+  const shownFile = $derived(
+    highlight((expanded ? fileLines : fileLines.slice(0, PREVIEW_LINES)).join('\n'), view.file?.language),
+  )
 </script>
 
-<div class="call" class:expanded>
+<div class="call">
   <button
     class="line"
-    disabled={!hasDetails}
-    aria-expanded={hasDetails ? expanded : undefined}
+    disabled={!view.code}
+    aria-expanded={view.code ? expanded : undefined}
     title={view.hint || view.text}
     onclick={() => (expanded = !expanded)}
   >
     {#if view.label}<span class="label">{view.label}</span>{/if}
     <span class="text">{view.text}</span>
     {#if view.note}<span class="note">{view.note}</span>{/if}
-    {#if hasDetails}<span class="chevron">{expanded ? '▾' : '▸'}</span>{/if}
+    {#if view.code}<span class="chevron">{expanded ? '▾' : '▸'}</span>{/if}
   </button>
 
-  {#if expanded && view.diff}
-    <pre class="details diff">{#each view.diff as line}<span
+  {#if view.diff}
+    <pre class="details diff">{#each shownDiff as line}<span
           class:added={line.sign === '+'}
           class:removed={line.sign === '-'}>{line.sign} {line.text}{'\n'}</span
         >{/each}</pre>
-  {:else if expanded && view.code}
-    <pre class="details" class:wrap={view.code.wrap}><code class="hljs">{@html view.code.html}</code></pre>
+  {:else if view.file}
+    <pre class="details"><code class="hljs">{@html shownFile}</code></pre>
+  {:else if view.code && expanded}
+    <pre class="details" class:wrap={view.code.wrap}><code class="hljs"
+        >{@html highlight(view.code.text, view.code.language)}</code
+      ></pre>
+  {/if}
+
+  {#if !view.code && total > PREVIEW_LINES}
+    <button class="more" onclick={() => (expanded = !expanded)}>
+      {expanded ? 'Show less' : `Show ${hidden} more line${hidden === 1 ? '' : 's'}`}
+    </button>
   {/if}
 </div>
 
@@ -185,6 +222,30 @@
     background: var(--bg);
     border: 1px solid var(--border);
     border-radius: 8px;
+  }
+
+  /* Joined to the bottom of the box it expands. */
+  .more {
+    display: block;
+    width: 100%;
+    margin: -0.5rem 0 0.5rem;
+    padding: 0.2rem 0.7rem;
+    font: inherit;
+    color: var(--muted);
+    text-align: left;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-top: none;
+    border-radius: 0 0 8px 8px;
+  }
+
+  .more:hover {
+    color: var(--text);
+  }
+
+  .call:has(.more) .details {
+    border-bottom-style: dashed;
+    border-radius: 8px 8px 0 0;
   }
 
   .details.wrap {
