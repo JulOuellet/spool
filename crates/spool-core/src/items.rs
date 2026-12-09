@@ -48,11 +48,7 @@ impl ItemService {
 
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let task_id = match task {
-            Some(selector) => Some(
-                tasks::find_id(&mut tx, selector.trim())
-                    .await?
-                    .ok_or_else(|| Error::TaskNotFound(selector.to_owned()))?,
-            ),
+            Some(selector) => Some(tasks::require_id(&mut tx, selector).await?),
             None => None,
         };
         let queue_pos = next_queue_pos(&mut tx).await?;

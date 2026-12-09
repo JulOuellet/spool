@@ -74,27 +74,110 @@ impl TaskService {
             })
     }
 
-    pub async fn list(&self) -> Result<Vec<Task>> {
+    pub async fn list(&self, include_archived: bool) -> Result<Vec<Task>> {
         let mut conn = self.pool.acquire().await?;
-        Ok(list_by_id(&mut conn).await?)
+        Ok(list_by_id(&mut conn, include_archived).await?)
     }
+
+    // In the methods below, `task` names a task by ref or by id.
+
+    pub async fn set_status(&self, task: &str, status: Status) -> Result<Task> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let id = require_id(&mut tx, task).await?;
+        let task = update_status(&mut tx, id, status).await?;
+        tx.commit().await?;
+        Ok(task)
+    }
+
+    pub async fn set_due_date(&self, task: &str, due_date: Option<NaiveDate>) -> Result<Task> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let id = require_id(&mut tx, task).await?;
+        let start_date = get(&mut tx, id).await?.start_date;
+        if due_date.is_some_and(|due| due < start_date) {
+            return Err(Error::DueBeforeStart);
+        }
+        let task = update_due_date(&mut tx, id, due_date).await?;
+        tx.commit().await?;
+        Ok(task)
+    }
+
+    // Also deletes the task's items.
+    pub async fn delete(&self, task: &str) -> Result<()> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let id = require_id(&mut tx, task).await?;
+        delete(&mut tx, id).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+}
+
+pub(crate) async fn require_id(conn: &mut SqliteConnection, selector: &str) -> Result<TaskId> {
+    find_id(conn, selector.trim())
+        .await?
+        .ok_or_else(|| Error::TaskNotFound(selector.to_owned()))
 }
 
 fn non_blank(text: Option<&str>) -> Option<&str> {
     text.map(str::trim).filter(|text| !text.is_empty())
 }
 
-async fn list_by_id(conn: &mut SqliteConnection) -> sqlx::Result<Vec<Task>> {
-    sqlx::query_as("SELECT * FROM tasks ORDER BY id")
+async fn list_by_id(
+    conn: &mut SqliteConnection,
+    include_archived: bool,
+) -> sqlx::Result<Vec<Task>> {
+    sqlx::query_as("SELECT * FROM tasks WHERE status != 'archived' OR ? ORDER BY id")
+        .bind(include_archived)
         .fetch_all(conn)
         .await
 }
 
-// A task is named by its ref, or by its id when no ref matches.
-pub(crate) async fn find_id(
+async fn get(conn: &mut SqliteConnection, id: TaskId) -> sqlx::Result<Task> {
+    sqlx::query_as("SELECT * FROM tasks WHERE id = ?")
+        .bind(id)
+        .fetch_one(conn)
+        .await
+}
+
+async fn update_status(
     conn: &mut SqliteConnection,
-    selector: &str,
-) -> sqlx::Result<Option<TaskId>> {
+    id: TaskId,
+    status: Status,
+) -> sqlx::Result<Task> {
+    sqlx::query_as(
+        "UPDATE tasks SET status = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+         WHERE id = ? RETURNING *",
+    )
+    .bind(status)
+    .bind(id)
+    .fetch_one(conn)
+    .await
+}
+
+async fn update_due_date(
+    conn: &mut SqliteConnection,
+    id: TaskId,
+    due_date: Option<NaiveDate>,
+) -> sqlx::Result<Task> {
+    sqlx::query_as(
+        "UPDATE tasks SET due_date = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+         WHERE id = ? RETURNING *",
+    )
+    .bind(due_date)
+    .bind(id)
+    .fetch_one(conn)
+    .await
+}
+
+async fn delete(conn: &mut SqliteConnection, id: TaskId) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM tasks WHERE id = ?")
+        .bind(id)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+// A task is named by its ref, or by its id when no ref matches.
+async fn find_id(conn: &mut SqliteConnection, selector: &str) -> sqlx::Result<Option<TaskId>> {
     let by_ref = sqlx::query_scalar("SELECT id FROM tasks WHERE ref = ?")
         .bind(selector)
         .fetch_optional(&mut *conn)
@@ -245,7 +328,7 @@ mod tests {
         let result = service.create(titled("   "), day(2026, 12, 8)).await;
 
         assert!(matches!(result, Err(Error::EmptyTitle)));
-        assert!(service.list().await.unwrap().is_empty());
+        assert!(service.list(false).await.unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -280,6 +363,75 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn set_status_changes_the_task_named_by_ref_or_id() {
+        let service = TaskService::new(crate::db::test_pool().await);
+        let today = day(2026, 12, 8);
+        let with_ref = NewTask {
+            reference: Some("DATA-123".to_owned()),
+            ..titled("with ref")
+        };
+        service.create(with_ref, today).await.unwrap();
+        service.create(titled("without ref"), today).await.unwrap();
+
+        let by_ref = service.set_status("DATA-123", Status::Done).await.unwrap();
+        let by_id = service.set_status("2", Status::Archived).await.unwrap();
+        let unknown = service.set_status("NOPE-1", Status::Done).await;
+
+        assert_eq!(by_ref.status, Status::Done);
+        assert_eq!(by_id.status, Status::Archived);
+        assert!(matches!(unknown, Err(Error::TaskNotFound(_))));
+    }
+
+    #[tokio::test]
+    async fn list_hides_archived_tasks_unless_asked() {
+        let service = TaskService::new(crate::db::test_pool().await);
+        let today = day(2026, 12, 8);
+        service.create(titled("kept"), today).await.unwrap();
+        service.create(titled("old"), today).await.unwrap();
+        service.set_status("2", Status::Archived).await.unwrap();
+
+        assert_eq!(service.list(false).await.unwrap().len(), 1);
+        assert_eq!(service.list(true).await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn set_due_date_moves_clears_and_validates() {
+        let service = TaskService::new(crate::db::test_pool().await);
+        service
+            .create(titled("task"), day(2026, 12, 8))
+            .await
+            .unwrap();
+
+        let moved = service
+            .set_due_date("1", Some(day(2026, 12, 20)))
+            .await
+            .unwrap();
+        let too_early = service.set_due_date("1", Some(day(2026, 12, 1))).await;
+        let after_rejection = service.list(false).await.unwrap().remove(0);
+        let cleared = service.set_due_date("1", None).await.unwrap();
+
+        assert_eq!(moved.due_date, Some(day(2026, 12, 20)));
+        assert!(matches!(too_early, Err(Error::DueBeforeStart)));
+        assert_eq!(after_rejection.due_date, Some(day(2026, 12, 20)));
+        assert_eq!(cleared.due_date, None);
+    }
+
+    #[tokio::test]
+    async fn delete_removes_the_task() {
+        let service = TaskService::new(crate::db::test_pool().await);
+        service
+            .create(titled("mistake"), day(2026, 12, 8))
+            .await
+            .unwrap();
+
+        service.delete("1").await.unwrap();
+        let again = service.delete("1").await;
+
+        assert!(service.list(true).await.unwrap().is_empty());
+        assert!(matches!(again, Err(Error::TaskNotFound(_))));
+    }
+
+    #[tokio::test]
     async fn list_returns_tasks_in_creation_order() {
         let service = TaskService::new(crate::db::test_pool().await);
         let today = day(2026, 12, 8);
@@ -287,7 +439,7 @@ mod tests {
         service.create(titled("first"), today).await.unwrap();
         service.create(titled("second"), today).await.unwrap();
 
-        let tasks = service.list().await.unwrap();
+        let tasks = service.list(false).await.unwrap();
 
         let titles: Vec<&str> = tasks.iter().map(|task| task.title.as_str()).collect();
         assert_eq!(titles, ["first", "second"]);

@@ -29,7 +29,7 @@ async fn create(
 }
 
 async fn list(State(tasks): State<TaskService>) -> Result<Json<Vec<TaskView>>, ApiError> {
-    let tasks = tasks.list().await?;
+    let tasks = tasks.list(false).await?;
     Ok(Json(tasks.into_iter().map(task_view).collect()))
 }
 
