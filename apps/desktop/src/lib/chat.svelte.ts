@@ -19,6 +19,7 @@ const blank = () => ({
   draft: '',
   approval: null as Approval | null,
   error: null as string | null,
+  model: null as string | null,
 })
 
 export const chat = $state({

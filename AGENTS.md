@@ -72,6 +72,9 @@ root manager for the whole board and one manager per task; a chat's scope is
   (user, manager, tool). A tool message keeps the tool, its input and, once it
   arrives, its output (cut to 20 000 characters), matched by Claude Code's id for
   the call.
+- The model shown in the chat comes from Claude Code's output: the `system` line at
+  the start of a session, then each of the manager's own `assistant` messages (not its
+  subagents'). It is unknown until the process has started.
 - `GET /chat/status` lists what each started manager is doing (busy, asking),
   for the markers in the app.
 - In the app the chat is chosen explicitly and the board follows it, never the
