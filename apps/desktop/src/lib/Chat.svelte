@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte'
   import { answer, chat, newConversation, say } from './chat.svelte'
+  import { renderMarkdown } from './markdown'
 
   let text = $state('')
   let log = $state<HTMLElement>()
@@ -19,6 +20,11 @@
     if (!body || chat.busy) return
     say(body)
     text = ''
+  }
+
+  // Following a link would replace the app itself, so links are shown but not followed.
+  function onclick(event: MouseEvent) {
+    if ((event.target as Element).closest('a')) event.preventDefault()
   }
 
   function onkeydown(event: KeyboardEvent) {
@@ -41,12 +47,15 @@
     </button>
   </header>
 
-  <div class="log" bind:this={log}>
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+  <div class="log" bind:this={log} {onclick}>
     {#each chat.messages as message (message.id)}
       {#if message.role === 'tool'}
         <div class="tool" title={message.body}>{message.body}</div>
+      {:else if message.role === 'manager'}
+        <div class="message markdown">{@html renderMarkdown(message.body)}</div>
       {:else}
-        <div class="message {message.role}">{message.body}</div>
+        <div class="message user">{message.body}</div>
       {/if}
     {:else}
       {#if !chat.busy}
@@ -58,7 +67,7 @@
     {/each}
 
     {#if chat.draft}
-      <div class="message manager">{chat.draft}</div>
+      <div class="message markdown">{@html renderMarkdown(chat.draft)}</div>
     {/if}
 
     {#if chat.approval}
@@ -136,15 +145,82 @@
   .message {
     max-width: 92%;
     line-height: 1.45;
-    white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
 
   .message.user {
     align-self: flex-end;
+    white-space: pre-wrap;
     padding: 0.45rem 0.75rem;
     background: var(--raised);
     border-radius: 12px 12px 2px 12px;
+  }
+
+  /* The manager's replies are rendered markdown, whose elements Svelte cannot see. */
+  .markdown :global(:first-child) {
+    margin-top: 0;
+  }
+
+  .markdown :global(:last-child) {
+    margin-bottom: 0;
+  }
+
+  .markdown :global(:is(p, ul, ol, pre, table, blockquote)) {
+    margin: 0.5rem 0;
+  }
+
+  .markdown :global(:is(ul, ol)) {
+    padding-left: 1.3rem;
+  }
+
+  .markdown :global(:is(h1, h2, h3, h4)) {
+    margin: 0.8rem 0 0.3rem;
+    font-size: 1em;
+    font-weight: 600;
+  }
+
+  .markdown :global(code) {
+    padding: 0.05rem 0.3rem;
+    font:
+      0.88em ui-monospace,
+      monospace;
+    background: var(--raised);
+    border-radius: 4px;
+  }
+
+  .markdown :global(pre) {
+    padding: 0.6rem 0.7rem;
+    overflow-x: auto;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+  }
+
+  .markdown :global(pre code) {
+    padding: 0;
+    background: none;
+  }
+
+  .markdown :global(a) {
+    color: var(--accent);
+  }
+
+  .markdown :global(blockquote) {
+    padding-left: 0.7rem;
+    color: var(--muted);
+    border-left: 2px solid var(--border);
+  }
+
+  .markdown :global(table) {
+    display: block;
+    overflow-x: auto;
+    border-collapse: collapse;
+  }
+
+  .markdown :global(:is(th, td)) {
+    padding: 0.2rem 0.5rem;
+    text-align: left;
+    border: 1px solid var(--border);
   }
 
   /* What the manager did, between what it said. */
@@ -190,7 +266,7 @@
     color: var(--warning);
   }
 
-  code {
+  .approval code {
     font:
       12px ui-monospace,
       monospace;

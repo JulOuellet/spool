@@ -20,6 +20,8 @@
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.1",
-    "@xyflow/svelte": "^2.0.3"
+    "@xyflow/svelte": "^2.0.3",
+    "dompurify": "^3.5.1",
+    "marked": "^18.4.1"
   }
 }
