@@ -66,6 +66,8 @@ export const ui = $state({
   highlighted: null as string | null,
   // The id of the task or item whose menu is open, or the name of another open menu.
   selected: null as string | null,
+  // The item card under the pointer.
+  hovered: null as string | null,
   // The part of the window that menu belongs to.
   menuAnchor: null as DOMRect | null,
   draggingOverDock: false,
@@ -193,6 +195,33 @@ export function taskColor(id: string | null): string {
 
 export function taskItems(id: string): Item[] {
   return board.items.filter((item) => item.taskId === id)
+}
+
+// The item whose dependencies are brought out: the one under the pointer, else the one
+// whose menu is open.
+function inFocus(): Item | undefined {
+  return findItem(ui.hovered ?? ui.selected ?? '')
+}
+
+// How much a dependency between two items stands out while an item of their task is in
+// focus: 'lit' if it is one of the two, 'dim' if not, and '' when none is in focus.
+export function emphasis(from: string, to: string): '' | 'lit' | 'dim' {
+  const focus = inFocus()
+  if (!focus || focus.taskId !== findItem(from)?.taskId) return ''
+  return focus.id === from || focus.id === to ? 'lit' : 'dim'
+}
+
+// Whether an item is the one in focus, depends on it or is depended on by it. Items of
+// other tasks are left alone.
+export function nearFocus(item: Item): boolean {
+  const focus = inFocus()
+  return (
+    !focus ||
+    focus.taskId !== item.taskId ||
+    focus.id === item.id ||
+    focus.dependsOn.includes(item.id) ||
+    item.dependsOn.includes(focus.id)
+  )
 }
 
 export function openDependencies(item: Item): Item[] {

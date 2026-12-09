@@ -27,12 +27,14 @@
   import ItemMenu from './ItemMenu.svelte'
   import ItemNode from './ItemNode.svelte'
   import NewTask from './NewTask.svelte'
-  import { AXIS_HEIGHT, buildEdges, buildNodes, CARD_HEIGHT, CARD_WIDTH, dayToX } from './layout'
+  import { AXIS_HEIGHT, buildLayout, CARD_HEIGHT, CARD_WIDTH, dayToX } from './layout'
   import QueueDock from './QueueDock.svelte'
+  import RouteEdge from './RouteEdge.svelte'
   import TaskMenu from './TaskMenu.svelte'
   import TaskNode from './TaskNode.svelte'
 
   const nodeTypes = { axis: AxisNode, task: TaskNode, item: ItemNode }
+  const edgeTypes = { route: RouteEdge }
   const MARGIN = 40
   // Room kept clear at the bottom of the canvas for the queue dock.
   const DOCK_SPACE = 180
@@ -55,8 +57,9 @@
   const flow = useSvelteFlow()
   const viewport = useViewport()
 
-  let nodes = $state.raw(buildNodes(ui.view))
-  let edges = $state.raw(buildEdges())
+  const opening = buildLayout(ui.view)
+  let nodes = $state.raw(opening.nodes)
+  let edges = $state.raw(opening.edges)
   let dock = $state<HTMLElement>()
   let width = $state(0)
   let height = $state(0)
@@ -100,12 +103,8 @@
   })
 
   $effect(() => {
-    edges = buildEdges()
-  })
-
-  $effect(() => {
     ui.layoutVersion
-    nodes = untrack(() => buildNodes(ui.view))
+    ;({ nodes, edges } = untrack(() => buildLayout(ui.view)))
   })
 
   // The opening view needs both the canvas and the window size, which arrive separately.
@@ -239,6 +238,7 @@
     bind:nodes
     bind:edges
     {nodeTypes}
+    {edgeTypes}
     minZoom={0.15}
     maxZoom={1.6}
     zoomOnDoubleClick={false}
@@ -331,15 +331,6 @@
     transition:
       transform 0.45s ease,
       width 0.45s ease;
-  }
-
-  .board :global(.svelte-flow__edge-path) {
-    stroke: var(--edge);
-    stroke-width: 1.5;
-  }
-
-  .board :global(.svelte-flow__edge.satisfied .svelte-flow__edge-path) {
-    stroke: var(--ready);
   }
 
   .board :global(.svelte-flow__connection-path) {
