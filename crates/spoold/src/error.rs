@@ -33,6 +33,9 @@ impl IntoResponse for ApiError {
             Self::Refused(Refusal::EmptyMessage) => {
                 (StatusCode::BAD_REQUEST, "message must not be empty").into_response()
             }
+            Self::Refused(Refusal::TooManyImages) => {
+                core_response(spool_core::Error::TooManyImages)
+            }
             Self::Refused(Refusal::Busy) => {
                 (StatusCode::CONFLICT, "the manager is still working").into_response()
             }
@@ -59,6 +62,8 @@ fn core_response(err: spool_core::Error) -> Response {
 
     match err {
         err @ (Error::EmptyMessage
+        | Error::UnsupportedImage
+        | Error::TooManyImages
         | Error::EmptyTitle
         | Error::DueBeforeStart
         | Error::SelfDependency
@@ -66,7 +71,10 @@ fn core_response(err: spool_core::Error) -> Response {
         | Error::DependencyCycle
         | Error::NotQueued(_)) => (StatusCode::BAD_REQUEST, err.to_string()).into_response(),
         err @ Error::DuplicateRef(_) => (StatusCode::CONFLICT, err.to_string()).into_response(),
-        err @ (Error::TaskNotFound(_) | Error::ItemNotFound(_)) => {
+        err @ Error::ImageTooLarge => {
+            (StatusCode::PAYLOAD_TOO_LARGE, err.to_string()).into_response()
+        }
+        err @ (Error::TaskNotFound(_) | Error::ItemNotFound(_) | Error::ImageNotFound(_)) => {
             (StatusCode::NOT_FOUND, err.to_string()).into_response()
         }
         Error::Database(err) => {

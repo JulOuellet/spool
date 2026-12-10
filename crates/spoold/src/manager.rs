@@ -9,12 +9,13 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use base64::prelude::{BASE64_STANDARD, Engine as _};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use spool_api::chat::{
     ApprovalView, ChatView, ManagerStatus, MessageView, Role as ApiRole, ToolCall as ApiToolCall,
 };
-use spool_core::chat::{ChatService, Message, Role, Scope, ToolCall};
+use spool_core::chat::{self, ChatService, Message, NewImage, Role, Scope, ToolCall};
 use spool_core::settings::SettingsService;
 use spool_core::tasks::{Task, TaskService};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
@@ -51,6 +52,7 @@ pub struct Config {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refusal {
     EmptyMessage,
+    TooManyImages,
     Busy,
     NothingToAnswer,
     NotWorking,
@@ -218,6 +220,8 @@ pub struct Manager {
 enum Command {
     Say {
         body: String,
+        /// Attached by the user; other managers send none.
+        images: Vec<NewImage>,
         /// The manager who said it; `None` when it was the user.
         from: Option<Scope>,
     },
@@ -330,13 +334,22 @@ impl Manager {
     }
 
     pub async fn say(&self, body: String) -> Result<(), Refusal> {
-        if body.trim().is_empty() {
+        self.say_with(body, Vec::new()).await
+    }
+
+    /// What the user said, with the images attached to it, which may stand without text.
+    pub async fn say_with(&self, body: String, images: Vec<NewImage>) -> Result<(), Refusal> {
+        if body.trim().is_empty() && images.is_empty() {
             return Err(Refusal::EmptyMessage);
+        }
+        if images.len() > chat::MAX_IMAGES {
+            return Err(Refusal::TooManyImages);
         }
         if lock(&self.state).busy {
             return Err(Refusal::Busy);
         }
-        self.send(Command::Say { body, from: None }).await;
+        let from = None;
+        self.send(Command::Say { body, images, from }).await;
         Ok(())
     }
 
@@ -346,8 +359,8 @@ impl Manager {
         if body.trim().is_empty() {
             return Err(Refusal::EmptyMessage);
         }
-        let from = Some(from);
-        self.send(Command::Say { body, from }).await;
+        let (images, from) = (Vec::new(), Some(from));
+        self.send(Command::Say { body, images, from }).await;
         Ok(())
     }
 
@@ -406,7 +419,9 @@ impl Worker {
         loop {
             tokio::select! {
                 command = inbox.recv() => match command {
-                    Some(Command::Say { body, from }) => self.say(body, from).await,
+                    Some(Command::Say { body, images, from }) => {
+                        self.say(body, images, from).await
+                    }
                     Some(Command::Answer { allow }) => self.answer(allow).await,
                     Some(Command::Stop) => self.stop().await,
                     Some(Command::NewConversation) => self.new_conversation().await,
@@ -420,12 +435,12 @@ impl Worker {
             while !lock(&self.state).busy
                 && let Some((body, from)) = self.waiting.pop_front()
             {
-                self.say(body, Some(from)).await;
+                self.say(body, Vec::new(), Some(from)).await;
             }
         }
     }
 
-    async fn say(&mut self, body: String, from: Option<Scope>) {
+    async fn say(&mut self, body: String, images: Vec<NewImage>, from: Option<Scope>) {
         if lock(&self.state).busy {
             if let Some(from) = from {
                 self.waiting.push_back((body, from));
@@ -437,7 +452,7 @@ impl Worker {
             let session = self.session().await?;
             match from {
                 Some(from) => self.chat.append_peer(&session.id, from, &body).await?,
-                None => self.chat.append(&session.id, Role::User, &body).await?,
+                None => self.chat.append_user(&session.id, &body, &images).await?,
             };
             Ok::<_, spool_core::Error>(session)
         };
@@ -458,13 +473,13 @@ impl Worker {
                 Err(message) => return self.fail(message),
             }
         }
-        let content = match from {
+        let text = match from {
             Some(from) => format!("[From {}]\n{}", self.name_of(from).await, body.trim()),
             None => body.trim().to_owned(),
         };
         self.write(json!({
             "type": "user",
-            "message": { "role": "user", "content": content },
+            "message": { "role": "user", "content": content(text, &images) },
         }))
         .await;
     }
@@ -847,6 +862,26 @@ pub fn path_with_spool() -> OsString {
     std::env::join_paths(dirs).unwrap_or(current)
 }
 
+/// The content of a `user` line for Claude Code: plain text, or a list of blocks when
+/// there are images, with the text first unless it is empty.
+fn content(text: String, images: &[NewImage]) -> Value {
+    if images.is_empty() {
+        return Value::String(text);
+    }
+    let text = (!text.is_empty()).then(|| json!({ "type": "text", "text": text }));
+    let images = images.iter().map(|image| {
+        json!({
+            "type": "image",
+            "source": {
+                "type": "base64",
+                "media_type": image.media_type().mime(),
+                "data": BASE64_STANDARD.encode(image.data()),
+            },
+        })
+    });
+    text.into_iter().chain(images).collect()
+}
+
 fn task_name(task: &Task) -> String {
     match &task.reference {
         Some(reference) => format!("{reference} ({})", task.title),
@@ -922,6 +957,7 @@ fn message_view(message: Message) -> MessageView {
             Role::Peer => ApiRole::Peer,
         },
         from_task: message.from_task_id.map(|id| id.0),
+        images: message.images.iter().map(|id| id.0).collect(),
         body: message.body,
         // A tool message whose input cannot be read is shown by its body alone.
         tool: message
@@ -1381,5 +1417,58 @@ mod tests {
         let manager = manager_running(FAKE_CLAUDE).await;
 
         assert_eq!(manager.say("  \n".into()).await, Err(Refusal::EmptyMessage));
+    }
+
+    fn png() -> NewImage {
+        NewImage::new(b"\x89PNG\r\n\x1a\n".to_vec()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn images_reach_the_manager_and_stay_in_the_conversation() {
+        let manager = manager_running(FAKE_CLAUDE).await;
+        let gif = NewImage::new(b"GIF89a".to_vec()).unwrap();
+
+        let sent = manager.say_with("look".into(), vec![png(), gif]).await;
+        sent.unwrap();
+        let view = eventually(&manager, |view| !view.busy && view.messages.len() == 2).await;
+
+        assert_eq!(view.messages[0].body, "look");
+        assert_eq!(view.messages[0].images.len(), 2);
+        assert_eq!(view.messages[1].body, "Seen: text image/png image/gif");
+        let id = spool_core::chat::ImageId(view.messages[0].images[0]);
+        let kept = manager.chat.image(id).await.unwrap();
+        assert_eq!(kept.data, png().data());
+
+        // An image needs no text with it.
+        manager.say_with(" ".into(), vec![png()]).await.unwrap();
+        let view = eventually(&manager, |view| !view.busy && view.messages.len() == 4).await;
+
+        assert_eq!(view.messages[2].body, "");
+        assert_eq!(view.messages[3].body, "Seen: image/png");
+    }
+
+    #[tokio::test]
+    async fn too_many_images_are_refused() {
+        let manager = manager_running(FAKE_CLAUDE).await;
+        let images = vec![png(); chat::MAX_IMAGES + 1];
+
+        let refused = manager.say_with("look".into(), images).await;
+
+        assert_eq!(refused, Err(Refusal::TooManyImages));
+    }
+
+    #[test]
+    fn a_message_is_text_or_blocks_with_the_images_in_base64() {
+        let image = json!({
+            "type": "image",
+            "source": { "type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo=" },
+        });
+
+        assert_eq!(content("hello".into(), &[]), json!("hello"));
+        assert_eq!(
+            content("look".into(), &[png()]),
+            json!([{ "type": "text", "text": "look" }, image])
+        );
+        assert_eq!(content(String::new(), &[png()]), json!([image]));
     }
 }

@@ -351,6 +351,7 @@ fn main() -> anyhow::Result<()> {
             let scope = ChatScope { task: Some(task) };
             let body = SendMessage {
                 body: message.join(" "),
+                images: Vec::new(),
             };
             send(client.post(url).query(&scope).json(&body), &addr)?;
             if !cli.json {
@@ -586,7 +587,11 @@ fn print_chat(view: &ChatView, of_task: bool, last: usize) {
     }
     for message in &view.messages[skipped..] {
         match (message.role, message.from_task) {
-            (Role::User, _) => println!("user: {}\n", message.body),
+            (Role::User, _) if message.images.is_empty() => println!("user: {}\n", message.body),
+            (Role::User, _) => {
+                let images = message.images.len();
+                println!("user: {} [{images} image(s) attached]\n", message.body)
+            }
             (Role::Manager, _) => println!("manager: {}\n", message.body),
             (Role::Tool, _) => println!("  $ {}", message.body),
             (Role::Peer, Some(task)) => println!("manager of task {task}: {}\n", message.body),

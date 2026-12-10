@@ -54,7 +54,18 @@ export interface ChatMessage {
   from_task: number | null
   // For a tool message, the tool call itself; null on messages from before these were kept.
   tool: ToolCall | null
+  // The images attached to a user message, each shown from `imageUrl`.
+  images: number[]
   created_at: string
+}
+
+// What spoold accepts as an attachment; it checks again.
+export const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp']
+export const MAX_IMAGES = 6
+export const MAX_IMAGE_BYTES = 5 * 1024 * 1024
+
+export function imageUrl(id: number): string {
+  return `${BASE_URL}/chat/images/${id}`
 }
 
 // A use of one of Claude Code's tools. The input's shape depends on the tool.
@@ -162,8 +173,9 @@ export const api = {
   // the root manager.
   chat: (task: number | null) => request<ChatView>('GET', scoped('/chat', task)),
   chatStatus: () => request<ManagerStatus[]>('GET', '/chat/status'),
-  say: (body: string, task: number | null) =>
-    request<void>('POST', scoped('/chat/messages', task), { body }),
+  // `images` are image files in base64.
+  say: (body: string, images: string[], task: number | null) =>
+    request<void>('POST', scoped('/chat/messages', task), { body, images }),
   answerApproval: (allow: boolean, task: number | null) =>
     request<void>('POST', scoped('/chat/approval', task), { allow }),
   stop: (task: number | null) => request<void>('POST', scoped('/chat/stop', task)),

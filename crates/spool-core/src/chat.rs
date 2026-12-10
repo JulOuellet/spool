@@ -8,6 +8,96 @@ use crate::{Error, Result};
 #[sqlx(transparent)]
 pub struct MessageId(pub i64);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, sqlx::Type)]
+#[sqlx(transparent)]
+pub struct ImageId(pub i64);
+
+/// The most images one message may carry.
+pub const MAX_IMAGES: usize = 6;
+/// The largest image accepted, which is also the largest Claude takes.
+pub const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
+
+/// The image formats Claude reads.
+// Must match the CHECK constraint on chat_images.media_type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type)]
+#[sqlx(rename_all = "snake_case")]
+pub enum MediaType {
+    Png,
+    Jpeg,
+    Gif,
+    Webp,
+}
+
+impl MediaType {
+    /// The format of an image file, told by the bytes it starts with.
+    fn of(data: &[u8]) -> Option<Self> {
+        match data {
+            [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', ..] => Some(Self::Png),
+            [0xff, 0xd8, 0xff, ..] => Some(Self::Jpeg),
+            [b'G', b'I', b'F', b'8', b'7' | b'9', b'a', ..] => Some(Self::Gif),
+            [
+                b'R',
+                b'I',
+                b'F',
+                b'F',
+                _,
+                _,
+                _,
+                _,
+                b'W',
+                b'E',
+                b'B',
+                b'P',
+                ..,
+            ] => Some(Self::Webp),
+            _ => None,
+        }
+    }
+
+    pub fn mime(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::Jpeg => "image/jpeg",
+            Self::Gif => "image/gif",
+            Self::Webp => "image/webp",
+        }
+    }
+}
+
+/// An image to attach to a message. One exists only if its format and size are accepted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewImage {
+    media_type: MediaType,
+    data: Vec<u8>,
+}
+
+impl NewImage {
+    /// Takes the bytes of an image file. The format is read from them, not declared.
+    pub fn new(data: Vec<u8>) -> Result<Self> {
+        if data.len() > MAX_IMAGE_BYTES {
+            return Err(Error::ImageTooLarge);
+        }
+        let media_type = MediaType::of(&data).ok_or(Error::UnsupportedImage)?;
+        Ok(Self { media_type, data })
+    }
+
+    pub fn media_type(&self) -> MediaType {
+        self.media_type
+    }
+
+    pub fn data(&self) -> &[u8] {
+        &self.data
+    }
+}
+
+/// An image attached to a message.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct Image {
+    pub id: ImageId,
+    pub media_type: MediaType,
+    pub data: Vec<u8>,
+}
+
 /// Whose conversations: the root manager's, or one task's manager's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Scope {
@@ -66,6 +156,9 @@ pub struct Message {
     /// For a peer message: the task whose manager said it, when it was not the root manager.
     pub from_task_id: Option<TaskId>,
     pub created_at: DateTime<Utc>,
+    // Not a column: filled from chat_images. The images themselves are read one by one.
+    #[sqlx(skip)]
+    pub images: Vec<ImageId>,
 }
 
 /// A tool the manager used, to be recorded as a message.
@@ -118,6 +211,31 @@ impl ChatService {
         Ok(insert(&mut conn, session_id, role, body, None, None).await?)
     }
 
+    /// Records what the user said, with the images attached to it. The text may be empty
+    /// when there are images.
+    pub async fn append_user(
+        &self,
+        session_id: &str,
+        body: &str,
+        images: &[NewImage],
+    ) -> Result<Message> {
+        let body = body.trim();
+        if body.is_empty() && images.is_empty() {
+            return Err(Error::EmptyMessage);
+        }
+        if images.len() > MAX_IMAGES {
+            return Err(Error::TooManyImages);
+        }
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut message = insert(&mut tx, session_id, Role::User, body, None, None).await?;
+        for image in images {
+            let id = insert_image(&mut tx, message.id, image).await?;
+            message.images.push(id);
+        }
+        tx.commit().await?;
+        Ok(message)
+    }
+
     /// Records what the manager of `from` said to the manager this conversation is with.
     pub async fn append_peer(&self, session_id: &str, from: Scope, body: &str) -> Result<Message> {
         let body = body.trim();
@@ -166,7 +284,23 @@ impl ChatService {
     /// The messages of one conversation, oldest first.
     pub async fn history(&self, session_id: &str) -> Result<Vec<Message>> {
         let mut conn = self.pool.acquire().await?;
-        Ok(list_by_id(&mut conn, session_id).await?)
+        let mut messages = list_by_id(&mut conn, session_id).await?;
+        let images = list_image_ids(&mut conn, session_id).await?;
+        for message in &mut messages {
+            message.images = images
+                .iter()
+                .filter(|(message_id, _)| *message_id == message.id)
+                .map(|(_, image)| *image)
+                .collect();
+        }
+        Ok(messages)
+    }
+
+    pub async fn image(&self, id: ImageId) -> Result<Image> {
+        let mut conn = self.pool.acquire().await?;
+        find_image(&mut conn, id)
+            .await?
+            .ok_or(Error::ImageNotFound(id.0))
     }
 }
 
@@ -249,6 +383,42 @@ async fn list_by_id(conn: &mut SqliteConnection, session_id: &str) -> sqlx::Resu
     sqlx::query_as("SELECT * FROM chat_messages WHERE session_id = ? ORDER BY id")
         .bind(session_id)
         .fetch_all(conn)
+        .await
+}
+
+async fn insert_image(
+    conn: &mut SqliteConnection,
+    message_id: MessageId,
+    image: &NewImage,
+) -> sqlx::Result<ImageId> {
+    sqlx::query_scalar(
+        "INSERT INTO chat_images (message_id, media_type, data) VALUES (?, ?, ?) RETURNING id",
+    )
+    .bind(message_id)
+    .bind(image.media_type)
+    .bind(&image.data)
+    .fetch_one(conn)
+    .await
+}
+
+async fn list_image_ids(
+    conn: &mut SqliteConnection,
+    session_id: &str,
+) -> sqlx::Result<Vec<(MessageId, ImageId)>> {
+    sqlx::query_as(
+        "SELECT message_id, chat_images.id FROM chat_images \
+         JOIN chat_messages ON chat_messages.id = message_id \
+         WHERE session_id = ? ORDER BY chat_images.id",
+    )
+    .bind(session_id)
+    .fetch_all(conn)
+    .await
+}
+
+async fn find_image(conn: &mut SqliteConnection, id: ImageId) -> sqlx::Result<Option<Image>> {
+    sqlx::query_as("SELECT id, media_type, data FROM chat_images WHERE id = ?")
+        .bind(id)
+        .fetch_optional(conn)
         .await
 }
 
@@ -366,6 +536,70 @@ mod tests {
         assert!(matches!(empty, Err(Error::EmptyMessage)));
     }
 
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n and the rest";
+
+    #[test]
+    fn an_image_is_told_by_its_first_bytes() {
+        let format = |data: &[u8]| NewImage::new(data.to_vec()).map(|image| image.media_type());
+
+        assert_eq!(format(PNG).unwrap(), MediaType::Png);
+        assert_eq!(format(b"\xff\xd8\xff\xe0").unwrap(), MediaType::Jpeg);
+        assert_eq!(format(b"GIF89a...").unwrap(), MediaType::Gif);
+        assert_eq!(format(b"RIFF\x10\0\0\0WEBPVP8 ").unwrap(), MediaType::Webp);
+        assert!(matches!(format(b"BM bitmap"), Err(Error::UnsupportedImage)));
+        assert!(matches!(format(b""), Err(Error::UnsupportedImage)));
+
+        let mut large = PNG.to_vec();
+        large.resize(MAX_IMAGE_BYTES + 1, 0);
+        assert!(matches!(NewImage::new(large), Err(Error::ImageTooLarge)));
+    }
+
+    #[tokio::test]
+    async fn a_message_keeps_its_images() {
+        let (chat, _) = services().await;
+        chat.start_session(Scope::Root, "a").await.unwrap();
+        let png = NewImage::new(PNG.to_vec()).unwrap();
+        let gif = NewImage::new(b"GIF87a...".to_vec()).unwrap();
+
+        chat.append("a", Role::User, "no image").await.unwrap();
+        let sent = chat
+            .append_user("a", " look ", &[png.clone(), gif])
+            .await
+            .unwrap();
+        let alone = chat.append_user("a", "", &[png]).await.unwrap();
+        let history = chat.history("a").await.unwrap();
+
+        assert_eq!(sent.body, "look");
+        assert_eq!(sent.images.len(), 2);
+        assert_eq!(alone.body, "");
+        assert!(history[0].images.is_empty());
+        assert_eq!(history[1].images, sent.images);
+        assert_eq!(history[2].images, alone.images);
+        let image = chat.image(sent.images[1]).await.unwrap();
+        assert_eq!(image.media_type, MediaType::Gif);
+        assert_eq!(image.data, b"GIF87a...");
+    }
+
+    #[tokio::test]
+    async fn a_message_needs_text_or_an_image_and_not_too_many() {
+        let (chat, _) = services().await;
+        chat.start_session(Scope::Root, "a").await.unwrap();
+        let png = NewImage::new(PNG.to_vec()).unwrap();
+
+        let empty = chat.append_user("a", "  ", &[]).await;
+        let crowded = chat
+            .append_user("a", "look", &vec![png; MAX_IMAGES + 1])
+            .await;
+
+        assert!(matches!(empty, Err(Error::EmptyMessage)));
+        assert!(matches!(crowded, Err(Error::TooManyImages)));
+        assert!(chat.history("a").await.unwrap().is_empty());
+        assert!(matches!(
+            chat.image(ImageId(1)).await,
+            Err(Error::ImageNotFound(1))
+        ));
+    }
+
     #[tokio::test]
     async fn each_scope_has_its_own_current_session() {
         let (chat, tasks) = services().await;
@@ -437,10 +671,12 @@ mod tests {
 
         let export = Scope::Task(task(&tasks, "export").await);
         chat.start_session(export, "export-1").await.unwrap();
-        chat.append("export-1", Role::User, "hello").await.unwrap();
+        let png = NewImage::new(PNG.to_vec()).unwrap();
+        let sent = chat.append_user("export-1", "hello", &[png]).await.unwrap();
         tasks.delete("1").await.unwrap();
 
         assert!(chat.current_session(export).await.unwrap().is_none());
         assert!(chat.history("export-1").await.unwrap().is_empty());
+        assert!(chat.image(sent.images[0]).await.is_err());
     }
 }
