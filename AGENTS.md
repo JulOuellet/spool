@@ -94,7 +94,27 @@ root manager for the whole board and one manager per task; a chat's scope is
   dropping the old table deletes its images through the foreign key.
 - The model shown in the chat comes from Claude Code's output: the `system` line at
   the start of a session, then each of the manager's own `assistant` messages (not its
-  subagents'). It is unknown until the process has started.
+  subagents'), and its answer when the model is changed. It is unknown until the
+  process has started.
+- Slash commands: a message that starts with `/` is a command of Claude Code, which
+  handles it itself. Typing `/` in the chat lists them (`SlashMenu.svelte`), from
+  `GET /chat/commands`: spoold starts the manager's Claude Code if need be and sends it an
+  `initialize` request, whose answer lists the session's commands (custom ones and skills
+  of the folder included) and models. Starting it this way reaches no model. Left out:
+  the commands Claude Code reports as terminal-only (`terminal_slash_commands` in the
+  `system` line of each turn), its internal ones (`__…`) and its `/clear`, which would
+  start a conversation spoold knows nothing of; spoold lists a `clear` of its own, for
+  which the app starts a new conversation. A command whose hint is a plain list
+  (`[on|off]`) offers those as choices.
+- `/model` is not sent as a message: `POST /chat/model` sends a `set_model` request, and
+  Claude Code's answer names the model now shown. It is refused while the manager is
+  working. The choice holds for one Claude Code process, so the manager's worker keeps
+  it and asks again each time it starts Claude Code (after a crash or a new
+  conversation). It is not stored: after a restart of spoold a manager is back on
+  Claude Code's own default.
+- Requests to Claude Code (`control_request` lines) are answered by `control_response`
+  lines carrying the same `request_id`; the worker keeps what it is waiting for in
+  `pending`, and a route that needs the answer waits on a `oneshot` channel.
 - `GET /chat/status` lists what each started manager is doing (busy, asking),
   for the markers in the app.
 - A working manager emits events many times a second, so the app keeps its reloads cheap:
@@ -105,8 +125,8 @@ root manager for the whole board and one manager per task; a chat's scope is
   other way round (`chat.svelte.ts`, `Chat.svelte`).
 - Routes, all taking `?task=<ref or id>` for a task's manager: `GET /chat`,
   `POST /chat/messages`, `POST /chat/approval`, `POST /chat/stop` (interrupt the
-  reply in progress), `POST /chat/conversations` (start a new one); and
-  `GET /chat/images/{id}`, which takes no task. The `chat_changed` and `chat_delta` events carry
+  reply in progress), `POST /chat/conversations` (start a new one), `GET /chat/commands`,
+  `POST /chat/model`; and `GET /chat/images/{id}`, which takes no task. The `chat_changed` and `chat_delta` events carry
   `task_id` (`null` for the root manager).
 
 ## Terminals

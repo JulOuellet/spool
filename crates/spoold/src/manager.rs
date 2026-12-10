@@ -8,19 +8,21 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use spool_api::chat::{
-    ApprovalView, ChatView, ManagerStatus, MessageView, Role as ApiRole, ToolCall as ApiToolCall,
+    ApprovalView, ChatView, CommandView, CommandsView, ManagerStatus, MessageView, ModelView,
+    Role as ApiRole, ToolCall as ApiToolCall,
 };
 use spool_core::chat::{self, ChatService, Message, NewImage, Role, Scope, ToolCall};
 use spool_core::settings::SettingsService;
 use spool_core::tasks::{Task, TaskService};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command as Process};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
@@ -37,6 +39,23 @@ const COMMAND_BUFFER: usize = 16;
 const SUMMARY_LENGTH: usize = 300;
 // A tool can return a whole file or a long log; the chat keeps the beginning.
 const OUTPUT_LENGTH: usize = 20_000;
+// A skill's description can run to a page; the list of commands shows a line of it.
+const DESCRIPTION_LENGTH: usize = 200;
+// Claude Code answers a request within a second or two of starting.
+const ANSWER_TIME: Duration = Duration::from_secs(20);
+// Commands of Claude Code that are not offered: `clear` (and its other names) would start
+// a conversation spoold knows nothing of, so the chat offers its own; the rest are the
+// ones Claude Code 2.1 says only work in a terminal.
+const HIDDEN_COMMANDS: [&str; 7] = [
+    "clear",
+    "reset",
+    "new",
+    "doctor",
+    "color",
+    "focus",
+    "reload-plugins",
+];
+const CLEAR: &str = "clear";
 
 pub struct Config {
     /// The Claude Code executable.
@@ -56,6 +75,8 @@ pub enum Refusal {
     Busy,
     NothingToAnswer,
     NotWorking,
+    /// Claude Code could not be asked, or said no; the message says which.
+    Claude(String),
 }
 
 /// Works out the folder each manager runs in. Nothing is created or checked here.
@@ -230,6 +251,28 @@ enum Command {
     },
     Stop,
     NewConversation,
+    /// Starts Claude Code if need be; answered once it has said what it offers.
+    Wake {
+        reply: Reply,
+    },
+    SetModel {
+        model: String,
+        reply: Reply,
+    },
+}
+
+/// Where the background task says how a command went, for the route that waits to know.
+/// A channel for a single value: unlike `Command`s, the answer goes to one caller.
+type Reply = oneshot::Sender<Result<(), String>>;
+
+/// A request Claude Code has yet to answer.
+enum Pending {
+    Offer,
+    Model {
+        model: String,
+        /// Absent when spoold asks again for the model the user chose earlier.
+        reply: Option<Reply>,
+    },
 }
 
 /// What the routes and the background task both need to see.
@@ -244,6 +287,10 @@ struct State {
     error: Option<String>,
     /// The model Claude Code last said it is running on; unknown until it has started.
     model: Option<String>,
+    /// The commands and models of this session; unknown until Claude Code has started.
+    offer: Option<Offer>,
+    /// The commands Claude Code says only work in a terminal.
+    terminal_only: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -292,6 +339,9 @@ impl Manager {
             reports,
             waiting: VecDeque::new(),
             reporting: false,
+            pending: HashMap::new(),
+            waking: Vec::new(),
+            chosen_model: None,
         };
         tokio::spawn(worker.run(inbox));
 
@@ -385,10 +435,46 @@ impl Manager {
         self.send(Command::NewConversation).await;
     }
 
+    /// The slash commands and the models of this manager's Claude Code, which is started
+    /// to be asked. That alone sends nothing to a model.
+    pub async fn commands(&self) -> Result<CommandsView, Refusal> {
+        if lock(&self.state).offer.is_none() {
+            let (reply, answer) = oneshot::channel();
+            self.send(Command::Wake { reply }).await;
+            answered(answer).await?;
+        }
+        let state = lock(&self.state);
+        let offer = state.offer.as_ref().ok_or_else(|| {
+            Refusal::Claude("The conversation was cleared in the meantime.".into())
+        })?;
+        Ok(commands_view(offer, &state.terminal_only))
+    }
+
+    /// Changes the model the manager runs on, once Claude Code has agreed to it.
+    pub async fn set_model(&self, model: String) -> Result<(), Refusal> {
+        if lock(&self.state).busy {
+            return Err(Refusal::Busy);
+        }
+        let (reply, answer) = oneshot::channel();
+        self.send(Command::SetModel { model, reply }).await;
+        answered(answer).await
+    }
+
     async fn send(&self, command: Command) {
         // Fails only once the background task is gone, which happens at shutdown.
         let _ = self.commands.send(command).await;
     }
+}
+
+/// Waits for the background task's answer to a command.
+async fn answered(answer: oneshot::Receiver<Result<(), String>>) -> Result<(), Refusal> {
+    let outcome = match tokio::time::timeout(ANSWER_TIME, answer).await {
+        Ok(Ok(outcome)) => outcome,
+        // The background task dropped its end without answering.
+        Ok(Err(_)) => Err("The manager stopped before it answered.".into()),
+        Err(_) => Err("Claude Code did not answer.".into()),
+    };
+    outcome.map_err(Refusal::Claude)
 }
 
 /// The background task's side: owns the Claude Code process.
@@ -405,6 +491,13 @@ struct Worker {
     /// Whether the turn being worked on was asked for by the root manager, which is
     /// then told how it ended.
     reporting: bool,
+    /// The requests Claude Code has yet to answer, by request id.
+    pending: HashMap<String, Pending>,
+    /// Who waits to hear that Claude Code has said what it offers.
+    waking: Vec<Reply>,
+    /// The model the user chose, asked for again each time Claude Code is started,
+    /// since it only holds for the process it was set in.
+    chosen_model: Option<String>,
 }
 
 struct Claude {
@@ -425,6 +518,8 @@ impl Worker {
                     Some(Command::Answer { allow }) => self.answer(allow).await,
                     Some(Command::Stop) => self.stop().await,
                     Some(Command::NewConversation) => self.new_conversation().await,
+                    Some(Command::Wake { reply }) => self.wake_for(reply).await,
+                    Some(Command::SetModel { model, reply }) => self.set_model(model, reply).await,
                     None => break,
                 },
                 line = next_line(&mut self.claude) => match line {
@@ -467,11 +562,8 @@ impl Worker {
         }
         self.changed();
 
-        if self.claude.is_none() {
-            match self.spawn(&session).await {
-                Ok(claude) => self.claude = Some(claude),
-                Err(message) => return self.fail(message),
-            }
+        if let Err(message) = self.wake(&session).await {
+            return self.fail(message);
         }
         let text = match from {
             Some(from) => format!("[From {}]\n{}", self.name_of(from).await, body.trim()),
@@ -545,9 +637,118 @@ impl Worker {
         .await;
     }
 
-    async fn new_conversation(&mut self) {
-        // Dropping the process ends the old conversation's Claude Code.
+    /// Starts Claude Code if it is not running, and asks it what it offers.
+    async fn wake(&mut self, session: &Session) -> Result<(), String> {
+        if self.claude.is_some() {
+            return Ok(());
+        }
+        self.claude = Some(self.spawn(session).await?);
+        self.request(json!({ "subtype": "initialize" }), Pending::Offer)
+            .await;
+        if let Some(model) = self.chosen_model.clone() {
+            self.request_model(model, None).await;
+        }
+        Ok(())
+    }
+
+    /// As `wake`, for the current conversation.
+    async fn awake(&mut self) -> Result<(), String> {
+        let session = self
+            .session()
+            .await
+            .map_err(|err| format!("Could not start a conversation: {err}"))?;
+        self.wake(&session).await
+    }
+
+    async fn wake_for(&mut self, reply: Reply) {
+        if lock(&self.state).offer.is_some() {
+            let _ = reply.send(Ok(()));
+            return;
+        }
+        match self.awake().await {
+            Ok(()) => self.waking.push(reply),
+            Err(message) => drop(reply.send(Err(message))),
+        }
+    }
+
+    async fn set_model(&mut self, model: String, reply: Reply) {
+        if lock(&self.state).busy {
+            return drop(reply.send(Err("The manager is still working.".into())));
+        }
+        match self.awake().await {
+            Ok(()) => self.request_model(model, Some(reply)).await,
+            Err(message) => drop(reply.send(Err(message))),
+        }
+    }
+
+    async fn request_model(&mut self, model: String, reply: Option<Reply>) {
+        let request = json!({ "subtype": "set_model", "model": model });
+        self.request(request, Pending::Model { model, reply }).await;
+    }
+
+    /// Asks Claude Code for something it answers with a `control_response` line.
+    async fn request(&mut self, request: Value, pending: Pending) {
+        let request_id = Uuid::new_v4().to_string();
+        self.pending.insert(request_id.clone(), pending);
+        self.write(json!({
+            "type": "control_request",
+            "request_id": request_id,
+            "request": request,
+        }))
+        .await;
+    }
+
+    /// Handles Claude Code's answer to one of spoold's requests.
+    fn answered(&mut self, answer: Answer) {
+        let refused = answer.error;
+        match self.pending.remove(&answer.request_id) {
+            Some(Pending::Offer) => {
+                let outcome = match refused {
+                    Some(error) => Err(error),
+                    None => serde_json::from_value::<Offer>(answer.response)
+                        .map(|offer| lock(&self.state).offer = Some(offer))
+                        .map_err(|err| format!("Could not read what Claude Code offers: {err}")),
+                };
+                for reply in self.waking.drain(..) {
+                    let _ = reply.send(outcome.clone());
+                }
+            }
+            Some(Pending::Model { model, reply }) => {
+                let outcome = match refused {
+                    Some(error) => Err(error),
+                    None => {
+                        self.chosen_model = Some(model);
+                        // Claude Code answers with the full name of the model.
+                        if let Some(name) = answer.response["model"].as_str() {
+                            lock(&self.state).model = Some(name.to_owned());
+                        }
+                        self.changed();
+                        Ok(())
+                    }
+                };
+                match reply {
+                    Some(reply) => drop(reply.send(outcome)),
+                    None => {
+                        if let Err(error) = outcome {
+                            warn!(%error, "the chosen model could not be set again");
+                        }
+                    }
+                }
+            }
+            // The answer to an interrupt, which the result line already tells.
+            None => {}
+        }
+    }
+
+    /// Lets go of Claude Code, which ends its process, and of what it was asked.
+    fn end(&mut self) {
         self.claude = None;
+        self.pending.clear();
+        self.waking.clear();
+    }
+
+    async fn new_conversation(&mut self) {
+        self.end();
         self.waiting.clear();
         *lock(&self.state) = State::default();
         self.report("My conversation was cleared before I finished.".into());
@@ -582,11 +783,29 @@ impl Worker {
                 lock(&self.state).draft.push_str(&text);
                 self.events.chat_delta(self.scope, text);
             }
-            Output::System { model: Some(model) } => {
-                lock(&self.state).model = Some(model);
-                self.changed();
+            Output::System {
+                model,
+                commands,
+                terminal_slash_commands,
+            } => {
+                let named_model = model.is_some();
+                {
+                    let mut state = lock(&self.state);
+                    if let Some(model) = model {
+                        state.model = Some(model);
+                    }
+                    if let Some(names) = terminal_slash_commands {
+                        state.terminal_only = names;
+                    }
+                    if let (Some(commands), Some(offer)) = (commands, &mut state.offer) {
+                        offer.commands = commands;
+                    }
+                }
+                if named_model {
+                    self.changed();
+                }
             }
-            Output::System { model: None } => {}
+            Output::ControlResponse { response } => self.answered(response),
             Output::Assistant {
                 message,
                 parent_tool_use_id,
@@ -678,7 +897,7 @@ impl Worker {
 
     /// Claude Code exited or closed its output.
     fn stopped(&mut self) {
-        self.claude = None;
+        self.end();
         if lock(&self.state).busy {
             self.fail("The manager stopped unexpectedly. spoold's log may say why.".into());
         }
@@ -686,7 +905,7 @@ impl Worker {
 
     fn fail(&mut self, message: String) {
         error!(%message, "manager");
-        self.claude = None;
+        self.end();
         {
             let mut state = lock(&self.state);
             state.busy = false;
@@ -946,6 +1165,82 @@ fn shortened(text: String, length: usize) -> String {
     }
 }
 
+/// What the chat offers of `offer`: Claude Code's commands that work in a chat, and
+/// spoold's own way to clear the conversation.
+fn commands_view(offer: &Offer, terminal_only: &[String]) -> CommandsView {
+    let hidden = |name: &str| {
+        // Two underscores mark the commands Claude Code keeps for its own use.
+        name.starts_with("__")
+            || HIDDEN_COMMANDS.contains(&name)
+            || terminal_only.iter().any(|other| other == name)
+    };
+    let clear = CommandView {
+        name: CLEAR.into(),
+        description: "Start a new conversation: the manager starts over with no memory of this one"
+            .into(),
+        argument_hint: String::new(),
+        choices: Vec::new(),
+    };
+    let offered = offer
+        .commands
+        .iter()
+        .filter(|command| !hidden(&command.name))
+        .map(|command| CommandView {
+            name: command.name.clone(),
+            description: shortened(
+                command
+                    .menu_description
+                    .clone()
+                    .unwrap_or_else(|| command.description.clone()),
+                DESCRIPTION_LENGTH,
+            ),
+            choices: choices(&command.argument_hint),
+            argument_hint: command.argument_hint.clone(),
+        });
+    CommandsView {
+        commands: offered.chain([clear]).collect(),
+        models: offer
+            .models
+            .iter()
+            .map(|model| ModelView {
+                value: model.value.clone(),
+                name: model
+                    .display_name
+                    .clone()
+                    .unwrap_or_else(|| model.value.clone()),
+                description: model.description.clone().unwrap_or_default(),
+                resolved: model.resolved_model.clone(),
+            })
+            .collect(),
+    }
+}
+
+/// The arguments to pick from when a hint is nothing but a list of them, as in
+/// `[on|off]`; none for any other hint, such as `<model>` or `[auto|<tokens>]`.
+fn choices(hint: &str) -> Vec<String> {
+    let hint = hint.trim();
+    let list = hint
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .or_else(|| {
+            hint.strip_prefix('<')
+                .and_then(|rest| rest.strip_suffix('>'))
+        })
+        .unwrap_or(hint);
+    let options: Vec<&str> = list.split('|').map(str::trim).collect();
+    let plain = |option: &&str| {
+        !option.is_empty()
+            && option
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    };
+    if options.len() > 1 && options.iter().all(plain) {
+        options.into_iter().map(str::to_owned).collect()
+    } else {
+        Vec::new()
+    }
+}
+
 fn message_view(message: Message) -> MessageView {
     let output = message.tool_output;
     MessageView {
@@ -985,9 +1280,17 @@ enum Output {
     StreamEvent {
         event: StreamEvent,
     },
-    // Written when a session starts, and for other notices that name no model.
+    // Written at the start of every turn, naming the model and the commands that only
+    // work in a terminal, and for other notices, one of which lists the commands again
+    // when they have changed.
     System {
         model: Option<String>,
+        commands: Option<Vec<SlashCommand>>,
+        terminal_slash_commands: Option<Vec<String>>,
+    },
+    // The answer to a request of spoold's.
+    ControlResponse {
+        response: Answer,
     },
     Assistant {
         message: AssistantMessage,
@@ -1053,6 +1356,45 @@ enum Block {
     },
     #[serde(other)]
     Other,
+}
+
+#[derive(Deserialize)]
+struct Answer {
+    request_id: String,
+    /// Why not, when Claude Code refused.
+    error: Option<String>,
+    #[serde(default)]
+    response: Value,
+}
+
+/// Claude Code's answer to `initialize`, of which this is the part spoold uses.
+#[derive(Deserialize)]
+struct Offer {
+    #[serde(default)]
+    commands: Vec<SlashCommand>,
+    #[serde(default)]
+    models: Vec<Model>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SlashCommand {
+    name: String,
+    #[serde(default)]
+    description: String,
+    /// A shorter description, which the long ones come with.
+    menu_description: Option<String>,
+    #[serde(default)]
+    argument_hint: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Model {
+    value: String,
+    display_name: Option<String>,
+    description: Option<String>,
+    resolved_model: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1180,6 +1522,114 @@ mod tests {
         manager.say("switch".into()).await.unwrap();
         let view = eventually(&manager, |view| !view.busy && view.messages.len() == 5).await;
         assert_eq!(view.model.as_deref(), Some("claude-test-2"));
+    }
+
+    #[tokio::test]
+    async fn the_commands_are_known_before_the_first_message() {
+        let manager = manager_running(FAKE_CLAUDE).await;
+
+        let offered = manager.commands().await.unwrap();
+
+        let names = |view: &CommandsView| -> Vec<String> {
+            view.commands
+                .iter()
+                .map(|command| command.name.clone())
+                .collect()
+        };
+        assert_eq!(
+            names(&offered),
+            ["deploy", "review", "model", "fast", "vim", "clear"]
+        );
+        let [deploy, review, _, fast, _, clear] = &offered.commands[..] else {
+            panic!("six commands");
+        };
+        assert_eq!(deploy.argument_hint, "[target]");
+        assert!(deploy.choices.is_empty());
+        assert_eq!(review.description, "Review the diff");
+        assert_eq!(fast.choices, ["on", "off"]);
+        // spoold's own, not the one of Claude Code.
+        assert_eq!(clear.argument_hint, "");
+        let models: Vec<_> = offered
+            .models
+            .iter()
+            .map(|model| (model.value.as_str(), model.name.as_str()))
+            .collect();
+        assert_eq!(
+            models,
+            [("default", "Default (recommended)"), ("quick", "Quick")]
+        );
+        let view = manager.view().await.unwrap();
+        assert!(view.messages.is_empty() && !view.busy);
+
+        // The first turn tells which commands only work in a terminal.
+        manager.say("hello".into()).await.unwrap();
+        eventually(&manager, |view| !view.busy && view.messages.len() == 3).await;
+        let offered = manager.commands().await.unwrap();
+        assert_eq!(
+            names(&offered),
+            ["deploy", "review", "model", "fast", "clear"]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_chosen_model_is_kept_until_another_is_chosen() {
+        let manager = manager_running(FAKE_CLAUDE).await;
+
+        manager.set_model("quick".into()).await.unwrap();
+        let view = manager.view().await.unwrap();
+        assert_eq!(view.model.as_deref(), Some("claude-quick-test"));
+        assert!(view.messages.is_empty());
+
+        let refused = manager.set_model("nonsense".into()).await;
+        assert_eq!(
+            refused,
+            Err(Refusal::Claude("Model 'nonsense' not found".into()))
+        );
+
+        manager.say("hello".into()).await.unwrap();
+        let view = eventually(&manager, |view| !view.busy && view.messages.len() == 3).await;
+        assert_eq!(view.model.as_deref(), Some("claude-quick-test"));
+
+        // A new Claude Code process is asked for the model again.
+        manager.say("please crash".into()).await.unwrap();
+        eventually(&manager, |view| view.error.is_some()).await;
+        manager.new_conversation().await;
+        eventually(&manager, |view| view.messages.is_empty()).await;
+        manager.say("hello".into()).await.unwrap();
+        let view = eventually(&manager, |view| !view.busy && view.messages.len() == 3).await;
+        assert_eq!(view.model.as_deref(), Some("claude-quick-test"));
+    }
+
+    #[tokio::test]
+    async fn the_model_cannot_change_during_a_reply_or_without_claude() {
+        let manager = manager_running(FAKE_CLAUDE).await;
+        manager.say("delete the old task".into()).await.unwrap();
+        eventually(&manager, |view| view.approval.is_some()).await;
+        assert_eq!(manager.set_model("quick".into()).await, Err(Refusal::Busy));
+
+        let manager = manager_running("spool-test-no-such-program").await;
+        let Err(Refusal::Claude(why)) = manager.commands().await else {
+            panic!("there is no Claude Code to ask");
+        };
+        assert!(why.contains("not installed"), "{why}");
+        assert_eq!(manager.view().await.unwrap().error, None);
+    }
+
+    #[test]
+    fn choices_are_read_from_hints_that_only_list_them() {
+        assert_eq!(choices("[on|off]"), ["on", "off"]);
+        assert_eq!(choices("consent | revoke"), ["consent", "revoke"]);
+        assert_eq!(choices("<low|high|x-high>"), ["low", "high", "x-high"]);
+        for hint in [
+            "",
+            "<model>",
+            "[name]",
+            "[auto|<tokens>]",
+            "<low|max|ultracode [on|off]>",
+            "[reconnect|disable [<server>|all]]",
+        ] {
+            assert!(choices(hint).is_empty(), "{hint}");
+        }
     }
 
     #[tokio::test]

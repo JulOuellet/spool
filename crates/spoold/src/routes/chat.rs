@@ -4,7 +4,9 @@ use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::prelude::{BASE64_STANDARD, Engine as _};
-use spool_api::chat::{AnswerApproval, ChatScope, ChatView, ManagerStatus, SendMessage};
+use spool_api::chat::{
+    AnswerApproval, ChatScope, ChatView, CommandsView, ManagerStatus, SendMessage, SetModel,
+};
 use spool_core::chat::{ChatService, ImageId, MAX_IMAGE_BYTES, MAX_IMAGES, NewImage, Scope};
 use spool_core::tasks::TaskService;
 
@@ -31,6 +33,28 @@ pub fn router() -> Router<AppState> {
         .route("/chat/approval", post(answer))
         .route("/chat/stop", post(stop))
         .route("/chat/conversations", post(new_conversation))
+        .route("/chat/commands", get(commands))
+        .route("/chat/model", post(set_model))
+}
+
+// Starts the manager's Claude Code when it is not running, to ask it.
+async fn commands(
+    State(state): State<AppState>,
+    Query(scope): Query<ChatScope>,
+) -> Result<Json<CommandsView>, ApiError> {
+    let manager = manager(&state.managers, &state.tasks, scope).await?;
+    Ok(Json(manager.commands().await?))
+}
+
+// Done when it answers: Claude Code has agreed to the model by then.
+async fn set_model(
+    State(state): State<AppState>,
+    Query(scope): Query<ChatScope>,
+    Json(body): Json<SetModel>,
+) -> Result<StatusCode, ApiError> {
+    let manager = manager(&state.managers, &state.tasks, scope).await?;
+    manager.set_model(body.model).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn view(
