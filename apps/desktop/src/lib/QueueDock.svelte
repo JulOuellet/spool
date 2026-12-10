@@ -62,9 +62,23 @@
     if (dragging && !moved) onselect(dragging)
     dragging = null
   }
+
+  // A vertical wheel does not scroll a sideways list by itself.
+  function onwheel(event: WheelEvent) {
+    event.preventDefault()
+    const unit =
+      event.deltaMode === WheelEvent.DOM_DELTA_LINE
+        ? 40
+        : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
+          ? list.clientWidth
+          : 1
+    const sideways = Math.abs(event.deltaX) > Math.abs(event.deltaY)
+    // Scrolling down moves further into the queue, which runs to the left.
+    list.scrollLeft += (sideways ? event.deltaX : -event.deltaY) * unit
+  }
 </script>
 
-<section class="dock" class:receiving={ui.draggingOverDock} bind:this={element}>
+<section class="dock" class:receiving={ui.draggingOverDock} bind:this={element} {onwheel}>
   <div class="list" bind:this={list} {onpointermove} {onpointerup} role="list">
     {#each queued as item, index (item.id)}
       <div
