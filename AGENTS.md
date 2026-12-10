@@ -120,7 +120,10 @@ root manager for the whole board and one manager per task; a chat's scope is
 - A working manager emits events many times a second, so the app keeps its reloads cheap:
   they are coalesced (`coalesce.ts`), messages already shown keep their objects and their
   rendered markdown, the draft is redrawn at most every 100 ms, and a board reload that
-  brought nothing new changes nothing.
+  brought nothing new changes nothing. The shown conversation is reloaded at most once a
+  second while changes keep coming (`RELOAD_MS` in `chat.svelte.ts`): at once after a quiet
+  moment or after something the user did, else when the second is over. Each reload still
+  reads the whole conversation.
 - Markers that stay on (the chat's dot and `Working…`, a task's `working` badge, the
   queue's first card) switch between two states of a colour with `step-end`. WebKitGTK
   redraws the whole window at the display's rate for as long as anything animates smoothly

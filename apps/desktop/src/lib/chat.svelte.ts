@@ -39,11 +39,27 @@ export const chat = $state({
   selections: 0,
 })
 
-// Called when the conversation of `taskId` changed (null for the root manager). A working
-// manager announces changes many times a second, so the reloads are coalesced.
+// How often the shown conversation is reloaded while its manager keeps announcing changes.
+// Each reload reads the whole conversation, and several a second hold up typing.
+const RELOAD_MS = 1000
+let lastReload = -Infinity
+let reloadTimer: ReturnType<typeof setTimeout> | undefined
+
+// Called when the conversation of `taskId` changed (null for the root manager). The shown
+// one is reloaded at once after a quiet moment; changes that follow closely share a reload.
 export function refreshChat(taskId: number | null) {
   refreshStatuses()
-  if (taskId === chat.task) refreshShown()
+  if (taskId !== chat.task) return
+  const wait = lastReload + RELOAD_MS - performance.now()
+  if (wait <= 0) reloadShown()
+  else reloadTimer ??= setTimeout(reloadShown, wait)
+}
+
+function reloadShown() {
+  clearTimeout(reloadTimer)
+  reloadTimer = undefined
+  lastReload = performance.now()
+  refreshShown()
 }
 
 const refreshShown = coalesced(async () => {
@@ -107,10 +123,13 @@ export function selectChat(taskId: number | null) {
   chat.task = taskId
   pendingDraft = ''
   Object.assign(chat, blank())
-  refreshChat(taskId)
+  refreshStatuses()
+  reloadShown()
 }
 
 async function send(request: Promise<unknown>) {
+  // What the user just did is shown as soon as spoold announces it, without the wait.
+  lastReload = -Infinity
   try {
     await request
   } catch (error) {
