@@ -4,6 +4,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router, routing::get};
 use spool_api::Health;
+use spool_core::chat::ChatService;
 use spool_core::items::ItemService;
 use spool_core::settings::SettingsService;
 use spool_core::tasks::TaskService;
@@ -22,6 +23,7 @@ pub struct AppState {
     pub items: ItemService,
     pub tasks: TaskService,
     pub settings: SettingsService,
+    pub chat: ChatService,
     pub events: Events,
     pub managers: Managers,
     pub terminals: Terminals,
@@ -37,6 +39,12 @@ impl FromRef<AppState> for ItemService {
 impl FromRef<AppState> for TaskService {
     fn from_ref(state: &AppState) -> Self {
         state.tasks.clone()
+    }
+}
+
+impl FromRef<AppState> for ChatService {
+    fn from_ref(state: &AppState) -> Self {
+        state.chat.clone()
     }
 }
 

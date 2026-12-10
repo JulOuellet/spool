@@ -2,6 +2,14 @@
 pub enum Error {
     #[error("message must not be empty")]
     EmptyMessage,
+    #[error("only PNG, JPEG, GIF and WebP images can be attached")]
+    UnsupportedImage,
+    #[error("an image may be at most 5 MB")]
+    ImageTooLarge,
+    #[error("a message may carry at most 6 images")]
+    TooManyImages,
+    #[error("no image has id {0}")]
+    ImageNotFound(i64),
     #[error("title must not be empty")]
     EmptyTitle,
     #[error("due date is before start date")]

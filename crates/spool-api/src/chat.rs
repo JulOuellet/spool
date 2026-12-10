@@ -10,7 +10,12 @@ pub struct ChatScope {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SendMessage {
+    /// May be empty when there are images.
     pub body: String,
+    /// The image files attached by the user (PNG, JPEG, GIF or WebP), each in base64.
+    /// Left out of what one manager tells another.
+    #[serde(default)]
+    pub images: Vec<String>,
 }
 
 /// The user's answer to the pending approval.
@@ -41,6 +46,9 @@ pub struct MessageView {
     /// For a peer message: the task whose manager said it; `null` for the root manager,
     /// and for a task that has since been deleted.
     pub from_task: Option<i64>,
+    /// The ids of the images attached to a user message, each served by
+    /// `GET /chat/images/{id}`.
+    pub images: Vec<i64>,
     pub created_at: DateTime<Utc>,
 }
 

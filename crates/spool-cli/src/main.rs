@@ -351,6 +351,7 @@ fn main() -> anyhow::Result<()> {
             let scope = ChatScope { task: Some(task) };
             let body = SendMessage {
                 body: message.join(" "),
+                images: Vec::new(),
             };
             send(client.post(url).query(&scope).json(&body), &addr)?;
             if !cli.json {

@@ -1,14 +1,20 @@
-use axum::extract::{Query, State};
-use axum::http::StatusCode;
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::http::{StatusCode, header};
+use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use base64::prelude::{BASE64_STANDARD, Engine as _};
 use spool_api::chat::{AnswerApproval, ChatScope, ChatView, ManagerStatus, SendMessage};
-use spool_core::chat::Scope;
+use spool_core::chat::{ChatService, ImageId, MAX_IMAGE_BYTES, MAX_IMAGES, NewImage, Scope};
 use spool_core::tasks::TaskService;
 
 use crate::error::ApiError;
 use crate::http::AppState;
 use crate::manager::{Manager, Managers};
+
+// Room for a full message: its images, a third larger in base64, and the text. Other
+// routes keep axum's limit of 2 MiB.
+const MAX_MESSAGE_BYTES: usize = MAX_IMAGES * MAX_IMAGE_BYTES / 3 * 4 + 1024 * 1024;
 
 // Every route takes `?task=` (a ref or an id) for that task's manager, and means the
 // root manager without it.
@@ -16,7 +22,11 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/chat", get(view))
         .route("/chat/status", get(statuses))
-        .route("/chat/messages", post(say))
+        .route(
+            "/chat/messages",
+            post(say).layer(DefaultBodyLimit::max(MAX_MESSAGE_BYTES)),
+        )
+        .route("/chat/images/{id}", get(image))
         .route("/chat/instructions", post(instruct))
         .route("/chat/approval", post(answer))
         .route("/chat/stop", post(stop))
@@ -41,9 +51,35 @@ async fn say(
     Query(scope): Query<ChatScope>,
     Json(body): Json<SendMessage>,
 ) -> Result<StatusCode, ApiError> {
+    let images = body
+        .images
+        .iter()
+        .map(|image| {
+            let data = BASE64_STANDARD
+                .decode(image)
+                .map_err(|_| ApiError::BadRequest("an image is not valid base64".into()))?;
+            Ok(NewImage::new(data)?)
+        })
+        .collect::<Result<Vec<_>, ApiError>>()?;
     let manager = manager(&state.managers, &state.tasks, scope).await?;
-    manager.say(body.body).await?;
+    manager.say_with(body.body, images).await?;
     Ok(StatusCode::ACCEPTED)
+}
+
+// An image never changes once stored, so clients may keep it.
+async fn image(
+    State(chat): State<ChatService>,
+    Path(id): Path<i64>,
+) -> Result<impl IntoResponse, ApiError> {
+    let image = chat.image(ImageId(id)).await?;
+    let headers = [
+        (header::CONTENT_TYPE, image.media_type.mime()),
+        (
+            header::CACHE_CONTROL,
+            "private, max-age=31536000, immutable",
+        ),
+    ];
+    Ok((headers, image.data))
 }
 
 // What the root manager tells a task's manager. The answer reaches the root manager as a
