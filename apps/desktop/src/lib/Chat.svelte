@@ -198,6 +198,22 @@
           </div>
         {:else if entry.message.role === 'manager'}
           <div class="message markdown">{@html renderMarkdownOnce(entry.message.body)}</div>
+        {:else if entry.message.role === 'peer'}
+          {@const from = board.tasks.find((task) => numeric(task.id) === entry.message.from_task)}
+          <div class="message peer" style:--task={from ? `var(--task-${from.color})` : 'var(--accent)'}>
+            {#if from}
+              <button class="from" onclick={() => selectChat(numeric(from.id))} title="Open this chat">
+                {from.key}'s manager
+              </button>
+            {:else if task}
+              <button class="from" onclick={() => selectChat(null)} title="Open this chat">
+                Main manager
+              </button>
+            {:else}
+              <span class="from">The manager of a deleted task</span>
+            {/if}
+            <div class="markdown">{@html renderMarkdownOnce(entry.message.body)}</div>
+          </div>
         {:else}
           <div class="message user">{entry.message.body}</div>
         {/if}
@@ -470,6 +486,29 @@
     padding: 0.45rem 0.75rem;
     background: var(--raised);
     border-radius: 12px 12px 2px 12px;
+  }
+
+  /* Another manager speaking, as in a group chat. */
+  .message.peer {
+    padding: 0.45rem 0.75rem;
+    border-left: 2px solid var(--task);
+    background: color-mix(in oklab, var(--task) 8%, transparent);
+    border-radius: 2px 12px 12px 2px;
+  }
+
+  .from {
+    display: block;
+    margin-bottom: 0.2rem;
+    padding: 0;
+    font-size: 0.8em;
+    font-weight: 600;
+    color: var(--task);
+    background: none;
+    border: none;
+  }
+
+  button.from:hover {
+    text-decoration: underline;
   }
 
   /* The manager's replies are rendered markdown, whose elements Svelte cannot see. */

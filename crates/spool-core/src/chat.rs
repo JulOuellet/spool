@@ -43,6 +43,9 @@ pub enum Role {
     Manager,
     /// Something the manager did; the body is the command it ran.
     Tool,
+    /// Said by another manager: the root manager in a task's conversation, a task's
+    /// manager in the root manager's.
+    Peer,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -60,6 +63,8 @@ pub struct Message {
     /// For a tool message: what the tool returned, once it has.
     pub tool_output: Option<String>,
     pub tool_failed: bool,
+    /// For a peer message: the task whose manager said it, when it was not the root manager.
+    pub from_task_id: Option<TaskId>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -110,13 +115,39 @@ impl ChatService {
             return Err(Error::EmptyMessage);
         }
         let mut conn = self.pool.acquire().await?;
-        Ok(insert(&mut conn, session_id, role, body, None).await?)
+        Ok(insert(&mut conn, session_id, role, body, None, None).await?)
+    }
+
+    /// Records what the manager of `from` said to the manager this conversation is with.
+    pub async fn append_peer(&self, session_id: &str, from: Scope, body: &str) -> Result<Message> {
+        let body = body.trim();
+        if body.is_empty() {
+            return Err(Error::EmptyMessage);
+        }
+        let mut conn = self.pool.acquire().await?;
+        Ok(insert(
+            &mut conn,
+            session_id,
+            Role::Peer,
+            body,
+            None,
+            from.task_id(),
+        )
+        .await?)
     }
 
     /// Records something the manager did.
     pub async fn append_tool(&self, session_id: &str, call: ToolCall<'_>) -> Result<Message> {
         let mut conn = self.pool.acquire().await?;
-        Ok(insert(&mut conn, session_id, Role::Tool, call.summary, Some(call)).await?)
+        Ok(insert(
+            &mut conn,
+            session_id,
+            Role::Tool,
+            call.summary,
+            Some(call),
+            None,
+        )
+        .await?)
     }
 
     /// Attaches a tool's result to the message that recorded its call. Does nothing when
@@ -161,7 +192,7 @@ async fn find_current_session(
     // `IS` also matches when both sides are null, which `=` does not.
     sqlx::query_as(
         "SELECT id, task_id, created_at, \
-         EXISTS (SELECT 1 FROM chat_messages WHERE session_id = chat_sessions.id AND role != 'user') \
+         EXISTS (SELECT 1 FROM chat_messages WHERE session_id = chat_sessions.id AND role IN ('manager', 'tool')) \
          AS has_replies \
          FROM chat_sessions WHERE task_id IS ? ORDER BY rowid DESC LIMIT 1",
     )
@@ -176,10 +207,12 @@ async fn insert(
     role: Role,
     body: &str,
     tool: Option<ToolCall<'_>>,
+    from_task: Option<TaskId>,
 ) -> sqlx::Result<Message> {
     sqlx::query_as(
-        "INSERT INTO chat_messages (session_id, role, body, tool_name, tool_input, tool_use_id) \
-         VALUES (?, ?, ?, ?, ?, ?) RETURNING *",
+        "INSERT INTO chat_messages \
+         (session_id, role, body, tool_name, tool_input, tool_use_id, from_task_id) \
+         VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *",
     )
     .bind(session_id)
     .bind(role)
@@ -187,6 +220,7 @@ async fn insert(
     .bind(tool.map(|tool| tool.name))
     .bind(tool.map(|tool| tool.input))
     .bind(tool.map(|tool| tool.id))
+    .bind(from_task)
     .fetch_one(conn)
     .await
 }
@@ -363,6 +397,36 @@ mod tests {
 
         assert!(!asked.has_replies);
         assert!(answered.has_replies);
+    }
+
+    #[tokio::test]
+    async fn a_peer_message_names_the_task_whose_manager_said_it() {
+        let (chat, tasks) = services().await;
+        let export = task(&tasks, "export").await;
+        chat.start_session(Scope::Root, "root-1").await.unwrap();
+        chat.start_session(Scope::Task(export), "export-1")
+            .await
+            .unwrap();
+
+        let told = chat
+            .append_peer("export-1", Scope::Root, "ship it")
+            .await
+            .unwrap();
+        let reported = chat
+            .append_peer("root-1", Scope::Task(export), "Shipped.")
+            .await
+            .unwrap();
+        let unanswered = chat.current_session(Scope::Root).await.unwrap().unwrap();
+
+        assert_eq!(told.role, Role::Peer);
+        assert_eq!(told.from_task_id, None);
+        assert_eq!(reported.from_task_id, Some(export));
+        assert!(!unanswered.has_replies);
+
+        tasks.delete("1").await.unwrap();
+        let history = chat.history("root-1").await.unwrap();
+        assert_eq!(history[0].body, "Shipped.");
+        assert_eq!(history[0].from_task_id, None);
     }
 
     #[tokio::test]

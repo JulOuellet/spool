@@ -5,6 +5,7 @@ use chrono::NaiveDate;
 use clap::{Parser, Subcommand};
 use reqwest::Url;
 use reqwest::blocking::{Client, RequestBuilder, Response};
+use spool_api::chat::{ChatScope, ChatView, Role, SendMessage};
 use spool_api::items::{
     AddDependency, CreateItem, EditItem, Enqueue, ItemView, SetStatus as SetItemStatus, Status,
 };
@@ -95,6 +96,22 @@ enum Command {
     Settings {
         #[command(subcommand)]
         command: Option<SettingsCommand>,
+    },
+    /// As the main manager, tell a task's manager what to do; its answer comes back later
+    Tell {
+        /// The task, by ref or id
+        task: String,
+        /// What to tell its manager; quotes are optional
+        #[arg(required = true)]
+        message: Vec<String>,
+    },
+    /// Show the end of the conversation with a manager, and what it is doing
+    Chat {
+        /// The task whose manager is meant, by ref or id; the main manager without it
+        task: Option<String>,
+        /// How many messages to show
+        #[arg(long, default_value_t = 10)]
+        last: usize,
     },
 }
 
@@ -325,6 +342,34 @@ fn main() -> anyhow::Result<()> {
         }
         Command::Task { command } => run_task(command, &client, &addr, cli.json)?,
         Command::Settings { command } => run_settings(command, &client, &addr, cli.json)?,
+        Command::Tell { task, message } => {
+            // spoold sets this for the managers it runs.
+            if std::env::var("SPOOL_MANAGER").as_deref() != Ok("root") {
+                bail!("only the main manager tells task managers what to do");
+            }
+            let url = format!("http://{addr}/chat/instructions");
+            let scope = ChatScope { task: Some(task) };
+            let body = SendMessage {
+                body: message.join(" "),
+            };
+            send(client.post(url).query(&scope).json(&body), &addr)?;
+            if !cli.json {
+                println!("Told. The answer will reach you as a message; do not wait for it.");
+            }
+        }
+        Command::Chat { task, last } => {
+            let of_task = task.is_some();
+            let scope = ChatScope { task };
+            let response = send(
+                client.get(format!("http://{addr}/chat")).query(&scope),
+                &addr,
+            )?;
+            if cli.json {
+                println!("{}", response.text()?);
+            } else {
+                print_chat(&response.json()?, of_task, last);
+            }
+        }
     }
 
     Ok(())
@@ -532,6 +577,33 @@ fn task_url(addr: &str, task: &str, action: Option<&str>) -> anyhow::Result<Url>
         .push(task)
         .extend(action);
     Ok(url)
+}
+
+fn print_chat(view: &ChatView, of_task: bool, last: usize) {
+    let skipped = view.messages.len().saturating_sub(last);
+    if skipped > 0 {
+        println!("({skipped} earlier messages not shown)\n");
+    }
+    for message in &view.messages[skipped..] {
+        match (message.role, message.from_task) {
+            (Role::User, _) => println!("user: {}\n", message.body),
+            (Role::Manager, _) => println!("manager: {}\n", message.body),
+            (Role::Tool, _) => println!("  $ {}", message.body),
+            (Role::Peer, Some(task)) => println!("manager of task {task}: {}\n", message.body),
+            (Role::Peer, None) if of_task => println!("main manager: {}\n", message.body),
+            (Role::Peer, None) => println!("manager of a deleted task: {}\n", message.body),
+        }
+    }
+    if let Some(approval) = &view.approval {
+        println!("Waiting for the user to approve: {}", approval.summary);
+    } else if view.busy {
+        println!("The manager is working.");
+    } else {
+        println!("The manager is idle.");
+    }
+    if let Some(error) = &view.error {
+        println!("Error: {error}");
+    }
 }
 
 fn send(request: RequestBuilder, addr: &str) -> anyhow::Result<Response> {

@@ -17,6 +17,7 @@ pub fn router() -> Router<AppState> {
         .route("/chat", get(view))
         .route("/chat/status", get(statuses))
         .route("/chat/messages", post(say))
+        .route("/chat/instructions", post(instruct))
         .route("/chat/approval", post(answer))
         .route("/chat/stop", post(stop))
         .route("/chat/conversations", post(new_conversation))
@@ -42,6 +43,23 @@ async fn say(
 ) -> Result<StatusCode, ApiError> {
     let manager = manager(&state.managers, &state.tasks, scope).await?;
     manager.say(body.body).await?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+// What the root manager tells a task's manager. The answer reaches the root manager as a
+// message of its own once the task's manager is done.
+async fn instruct(
+    State(state): State<AppState>,
+    Query(scope): Query<ChatScope>,
+    Json(body): Json<SendMessage>,
+) -> Result<StatusCode, ApiError> {
+    if scope.task.is_none() {
+        return Err(ApiError::BadRequest(
+            "name the task whose manager is meant".into(),
+        ));
+    }
+    let manager = manager(&state.managers, &state.tasks, scope).await?;
+    manager.hear(body.body, Scope::Root).await?;
     Ok(StatusCode::ACCEPTED)
 }
 
