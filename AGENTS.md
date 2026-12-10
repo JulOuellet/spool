@@ -121,6 +121,11 @@ root manager for the whole board and one manager per task; a chat's scope is
   they are coalesced (`coalesce.ts`), messages already shown keep their objects and their
   rendered markdown, the draft is redrawn at most every 100 ms, and a board reload that
   brought nothing new changes nothing.
+- Markers that stay on (the chat's dot and `Working…`, a task's `working` badge, the
+  queue's first card) switch between two states of a colour with `step-end`. WebKitGTK
+  redraws the whole window at the display's rate for as long as anything animates smoothly
+  or animates `opacity` (even in steps), which takes most of a processor core. A lasting
+  animation must therefore step a colour, a border or a shadow.
 - In the app the chat is chosen explicitly and the board follows it, never the
   other way round (`chat.svelte.ts`, `Chat.svelte`).
 - Routes, all taking `?task=<ref or id>` for a task's manager: `GET /chat`,
