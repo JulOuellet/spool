@@ -12,7 +12,7 @@
     stop,
     type ChatSize,
   } from './chat.svelte'
-  import type { ChatMessage } from './api'
+  import { IMAGE_TYPES, imageUrl, MAX_IMAGE_BYTES, MAX_IMAGES, type ChatMessage } from './api'
   import { renderMarkdown, renderMarkdownOnce } from './markdown'
   import Terminal from './Terminal.svelte'
   import ToolCall from './ToolCall.svelte'
@@ -62,20 +62,80 @@
   let text = $state('')
   let log = $state<HTMLElement>()
 
+  // Also called when an image has loaded, which is when its height is known.
+  const scrollDown = () => log?.scrollTo({ top: log.scrollHeight })
+
   // Keeps the newest message in view.
   $effect(() => {
     chat.messages.length
     chat.draft
     chat.approval
     chat.busy
-    tick().then(() => log?.scrollTo({ top: log.scrollHeight }))
+    tick().then(scrollDown)
   })
+
+  // The images that go with the next message, as data URLs, and why one was turned away.
+  let attached = $state<string[]>([])
+  let refusal = $state('')
+
+  function dataUrl(file: File): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(reader.result as string)
+      reader.onerror = () => reject(reader.error)
+      reader.readAsDataURL(file)
+    })
+  }
+
+  async function attach(files: File[]) {
+    refusal = ''
+    for (const file of files) {
+      if (!IMAGE_TYPES.includes(file.type)) {
+        refusal = 'Only PNG, JPEG, GIF and WebP images can be attached.'
+      } else if (file.size > MAX_IMAGE_BYTES) {
+        refusal = 'An image may be at most 5 MB.'
+      } else if (attached.length >= MAX_IMAGES) {
+        refusal = `A message may carry at most ${MAX_IMAGES} images.`
+      } else {
+        attached.push(await dataUrl(file))
+      }
+    }
+  }
+
+  // Pasted text has no files and goes into the input as usual.
+  function onpaste(event: ClipboardEvent) {
+    const files = [...(event.clipboardData?.files ?? [])]
+    if (files.length === 0) return
+    event.preventDefault()
+    attach(files)
+  }
+
+  function hasFiles(event: DragEvent) {
+    return chat.mode === 'chat' && event.dataTransfer?.types.includes('Files')
+  }
+
+  // Without this the browser refuses the drop.
+  function ondragover(event: DragEvent) {
+    if (hasFiles(event)) event.preventDefault()
+  }
+
+  function ondrop(event: DragEvent) {
+    if (!hasFiles(event)) return
+    event.preventDefault()
+    attach([...event.dataTransfer!.files])
+  }
 
   function submit() {
     const body = text.trim()
-    if (!body || chat.busy) return
-    say(body)
+    if ((!body && attached.length === 0) || chat.busy) return
+    // A data URL is `data:<type>;base64,<data>`.
+    say(
+      body,
+      attached.map((url) => url.slice(url.indexOf(',') + 1)),
+    )
     text = ''
+    attached = []
+    refusal = ''
   }
 
   // Following a link would replace the app itself, so links are shown but not followed.
@@ -128,7 +188,8 @@
     <div class="resize" onpointerdown={startResize} title="Drag to resize"></div>
   {/if}
 
-  <section>
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <section {ondragover} {ondrop}>
     <header>
       <div class="who">
         <span class="name" title={task?.title}>
@@ -215,7 +276,12 @@
             <div class="markdown">{@html renderMarkdownOnce(entry.message.body)}</div>
           </div>
         {:else}
-          <div class="message user">{entry.message.body}</div>
+          <div class="message user">
+            {#each entry.message.images as id (id)}
+              <img src={imageUrl(id)} alt="Attached to this message" onload={scrollDown} />
+            {/each}
+            {#if entry.message.body}<div class="text">{entry.message.body}</div>{/if}
+          </div>
         {/if}
       {:else}
         {#if !chat.busy}
@@ -254,11 +320,34 @@
     </div>
 
     <form onsubmit={(event) => (event.preventDefault(), submit())}>
+      {#if attached.length > 0}
+        <div class="attached">
+          {#each attached as url, index}
+            <div class="thumb">
+              <img src={url} alt="Attached image {index + 1}" />
+              <button
+                type="button"
+                onclick={() => attached.splice(index, 1)}
+                title="Remove this image"
+                aria-label="Remove image {index + 1}"
+              >
+                ×
+              </button>
+            </div>
+          {/each}
+        </div>
+      {/if}
+      {#if refusal}
+        <div class="refusal" role="alert">{refusal}</div>
+      {/if}
       <textarea
         bind:value={text}
         {onkeydown}
+        {onpaste}
         rows="3"
-        placeholder={chat.busy ? 'The manager is working…' : 'Message the manager…'}
+        placeholder={chat.busy
+          ? 'The manager is working…'
+          : 'Message the manager… (paste or drop images)'}
         aria-label="Message the manager"
       ></textarea>
       {#if chat.busy}
@@ -482,10 +571,23 @@
 
   .message.user {
     align-self: flex-end;
-    white-space: pre-wrap;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
     padding: 0.45rem 0.75rem;
     background: var(--raised);
     border-radius: 12px 12px 2px 12px;
+  }
+
+  .message.user .text {
+    flex-basis: 100%;
+    white-space: pre-wrap;
+  }
+
+  .message.user img {
+    max-width: 100%;
+    max-height: 240px;
+    border-radius: 6px;
   }
 
   /* Another manager speaking, as in a group chat. */
@@ -631,6 +733,44 @@
     position: relative;
     padding: 0.8rem 1rem 1rem;
     border-top: 1px solid var(--border);
+  }
+
+  .attached {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-bottom: 0.6rem;
+  }
+
+  .thumb {
+    position: relative;
+  }
+
+  .thumb img {
+    display: block;
+    width: 64px;
+    height: 64px;
+    object-fit: cover;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+  }
+
+  .thumb button {
+    position: absolute;
+    top: -6px;
+    right: -6px;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    font-size: 12px;
+    line-height: 1;
+    border-radius: 50%;
+  }
+
+  .refusal {
+    margin-bottom: 0.6rem;
+    font-size: 12px;
+    color: var(--danger);
   }
 
   textarea {

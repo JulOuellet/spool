@@ -118,11 +118,14 @@ async function send(request: Promise<unknown>) {
   }
 }
 
-export function say(body: string) {
+// `images` are the files attached to the message, each in base64.
+export async function say(body: string, images: string[] = []) {
   // Shown as working at once; spoold confirms through the event stream.
   chat.busy = true
   chat.error = null
-  send(api.say(body, chat.task))
+  await send(api.say(body, images, chat.task))
+  // A message spoold refused, such as one with an image it cannot take, starts nothing.
+  if (chat.error) chat.busy = false
 }
 
 export function answer(allow: boolean) {

@@ -82,6 +82,16 @@ root manager for the whole board and one manager per task; a chat's scope is
   (user, manager, tool, peer). A tool message keeps the tool, its input and, once it
   arrives, its output (cut to 20 000 characters), matched by Claude Code's id for
   the call.
+- The user can attach images to a message by pasting them into the chat input or
+  dropping them on the chat; a message may be images alone. They are sent in
+  `POST /chat/messages` as base64 (`images`), stored as blobs in `chat_images`, which
+  go with their message, and passed to Claude Code as `image` blocks next to the text
+  (`content` in `manager.rs`). `GET /chat` lists only their ids; the app shows each
+  from `GET /chat/images/{id}`. Rules, in `spool-core/src/chat.rs`: PNG, JPEG, GIF or
+  WebP, told by the file's first bytes rather than declared; at most 5 MiB each and 6
+  per message. That route alone accepts a request body larger than axum's 2 MiB.
+  A migration that rebuilds `chat_messages` has to carry `chat_images` over too:
+  dropping the old table deletes its images through the foreign key.
 - The model shown in the chat comes from Claude Code's output: the `system` line at
   the start of a session, then each of the manager's own `assistant` messages (not its
   subagents'). It is unknown until the process has started.
@@ -95,7 +105,8 @@ root manager for the whole board and one manager per task; a chat's scope is
   other way round (`chat.svelte.ts`, `Chat.svelte`).
 - Routes, all taking `?task=<ref or id>` for a task's manager: `GET /chat`,
   `POST /chat/messages`, `POST /chat/approval`, `POST /chat/stop` (interrupt the
-  reply in progress), `POST /chat/conversations` (start a new one). The `chat_changed` and `chat_delta` events carry
+  reply in progress), `POST /chat/conversations` (start a new one); and
+  `GET /chat/images/{id}`, which takes no task. The `chat_changed` and `chat_delta` events carry
   `task_id` (`null` for the root manager).
 
 ## Terminals
