@@ -2,7 +2,7 @@
 //! Code's streaming JSON mode, one JSON document per line in each direction. There is one
 //! root manager and one manager per task, each started when it is first spoken to.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -120,15 +120,38 @@ pub struct Managers {
     events: Events,
     // An async lock, because starting a manager reads the database while holding it.
     started: Arc<tokio::sync::Mutex<HashMap<Scope, Manager>>>,
+    reports: mpsc::UnboundedSender<Report>,
+}
+
+/// How a turn that the root manager asked a task's manager for ended.
+struct Report {
+    from: Scope,
+    outcome: String,
 }
 
 impl Managers {
     pub fn new(folders: Folders, chat: ChatService, events: Events) -> Self {
-        Self {
+        let (reports, inbox) = mpsc::unbounded_channel();
+        let managers = Self {
             folders,
             chat,
             events,
             started: Arc::default(),
+            reports,
+        };
+        tokio::spawn(managers.clone().pass_on(inbox));
+        managers
+    }
+
+    /// Hands each report to the root manager. Managers send them through a channel
+    /// rather than calling each other, which keeps their background tasks apart.
+    async fn pass_on(self, mut reports: mpsc::UnboundedReceiver<Report>) {
+        while let Some(Report { from, outcome }) = reports.recv().await {
+            match self.get(Scope::Root).await {
+                // Refused only when there is nothing to say.
+                Ok(root) => drop(root.hear(outcome, from).await),
+                Err(err) => error!(%err, "could not report to the root manager"),
+            }
         }
     }
 
@@ -138,13 +161,7 @@ impl Managers {
         if let Some(manager) = started.get(&scope) {
             return Ok(manager.clone());
         }
-        let manager = Manager::start(
-            scope,
-            self.folders.clone(),
-            self.chat.clone(),
-            self.events.clone(),
-        )
-        .await?;
+        let manager = Manager::start(scope, self).await?;
         started.insert(scope, manager.clone());
         Ok(manager)
     }
@@ -199,8 +216,14 @@ pub struct Manager {
 }
 
 enum Command {
-    Say(String),
-    Answer { allow: bool },
+    Say {
+        body: String,
+        /// The manager who said it; `None` when it was the user.
+        from: Option<Scope>,
+    },
+    Answer {
+        allow: bool,
+    },
     Stop,
     NewConversation,
 }
@@ -237,12 +260,14 @@ struct Approval {
 impl Manager {
     /// Picks up the scope's last conversation and starts the background task. Claude Code
     /// itself is only started when the first message is sent.
-    async fn start(
-        scope: Scope,
-        folders: Folders,
-        chat: ChatService,
-        events: Events,
-    ) -> spool_core::Result<Self> {
+    async fn start(scope: Scope, managers: &Managers) -> spool_core::Result<Self> {
+        let Managers {
+            folders,
+            chat,
+            events,
+            reports,
+            ..
+        } = managers.clone();
         let session = chat.current_session(scope).await?.map(|session| Session {
             id: session.id,
             saved: session.has_replies,
@@ -260,6 +285,9 @@ impl Manager {
             events,
             state: Arc::clone(&state),
             claude: None,
+            reports,
+            waiting: VecDeque::new(),
+            reporting: false,
         };
         tokio::spawn(worker.run(inbox));
 
@@ -308,7 +336,18 @@ impl Manager {
         if lock(&self.state).busy {
             return Err(Refusal::Busy);
         }
-        self.send(Command::Say(body)).await;
+        self.send(Command::Say { body, from: None }).await;
+        Ok(())
+    }
+
+    /// Passes on what another manager said. Unlike the user's messages, it waits when
+    /// this manager is busy.
+    pub async fn hear(&self, body: String, from: Scope) -> Result<(), Refusal> {
+        if body.trim().is_empty() {
+            return Err(Refusal::EmptyMessage);
+        }
+        let from = Some(from);
+        self.send(Command::Say { body, from }).await;
         Ok(())
     }
 
@@ -347,6 +386,12 @@ struct Worker {
     events: Events,
     state: Arc<Mutex<State>>,
     claude: Option<Claude>,
+    reports: mpsc::UnboundedSender<Report>,
+    /// What other managers said while this one was busy, and who said it.
+    waiting: VecDeque<(String, Scope)>,
+    /// Whether the turn being worked on was asked for by the root manager, which is
+    /// then told how it ended.
+    reporting: bool,
 }
 
 struct Claude {
@@ -361,7 +406,7 @@ impl Worker {
         loop {
             tokio::select! {
                 command = inbox.recv() => match command {
-                    Some(Command::Say(body)) => self.say(body).await,
+                    Some(Command::Say { body, from }) => self.say(body, from).await,
                     Some(Command::Answer { allow }) => self.answer(allow).await,
                     Some(Command::Stop) => self.stop().await,
                     Some(Command::NewConversation) => self.new_conversation().await,
@@ -372,16 +417,28 @@ impl Worker {
                     Ok(None) | Err(_) => self.stopped(),
                 },
             }
+            while !lock(&self.state).busy
+                && let Some((body, from)) = self.waiting.pop_front()
+            {
+                self.say(body, Some(from)).await;
+            }
         }
     }
 
-    async fn say(&mut self, body: String) {
+    async fn say(&mut self, body: String, from: Option<Scope>) {
         if lock(&self.state).busy {
+            if let Some(from) = from {
+                self.waiting.push_back((body, from));
+            }
             return;
         }
+        self.reporting = from == Some(Scope::Root);
         let saved = async {
             let session = self.session().await?;
-            self.chat.append(&session.id, Role::User, &body).await?;
+            match from {
+                Some(from) => self.chat.append_peer(&session.id, from, &body).await?,
+                None => self.chat.append(&session.id, Role::User, &body).await?,
+            };
             Ok::<_, spool_core::Error>(session)
         };
         let session = match saved.await {
@@ -401,11 +458,35 @@ impl Worker {
                 Err(message) => return self.fail(message),
             }
         }
+        let content = match from {
+            Some(from) => format!("[From {}]\n{}", self.name_of(from).await, body.trim()),
+            None => body.trim().to_owned(),
+        };
         self.write(json!({
             "type": "user",
-            "message": { "role": "user", "content": body.trim() },
+            "message": { "role": "user", "content": content },
         }))
         .await;
+    }
+
+    /// How a manager is named to another one.
+    async fn name_of(&self, scope: Scope) -> String {
+        match scope {
+            Scope::Root => "the main manager".into(),
+            Scope::Task(id) => match self.folders.tasks.find(&id.0.to_string()).await {
+                Ok(task) => format!("the manager of {}", task_name(&task)),
+                Err(_) => format!("the manager of task #{}", id.0),
+            },
+        }
+    }
+
+    /// Tells the root manager how the turn it asked for ended.
+    fn report(&mut self, outcome: String) {
+        if std::mem::take(&mut self.reporting) {
+            let from = self.scope;
+            // Fails only at shutdown.
+            let _ = self.reports.send(Report { from, outcome });
+        }
     }
 
     async fn answer(&mut self, allow: bool) {
@@ -452,7 +533,9 @@ impl Worker {
     async fn new_conversation(&mut self) {
         // Dropping the process ends the old conversation's Claude Code.
         self.claude = None;
+        self.waiting.clear();
         *lock(&self.state) = State::default();
+        self.report("My conversation was cleared before I finished.".into());
         // Recorded now, so that it stays the current conversation across a restart.
         if let Err(err) = self.session().await {
             return self.fail(format!("Could not start a new conversation: {err}"));
@@ -545,25 +628,34 @@ impl Worker {
                 self.changed();
             }
             Output::Result { is_error, result } => {
-                {
+                let outcome = {
                     let mut state = lock(&self.state);
                     state.busy = false;
                     state.draft.clear();
                     state.approval = None;
                     // A turn the user stopped ends as an error, which it is not to them.
                     let stopped = std::mem::take(&mut state.stopping);
-                    if is_error && !stopped {
-                        state.error =
-                            Some(result.unwrap_or_else(|| "The manager ran into an error.".into()));
-                    }
                     // Either way Claude Code has the conversation on file by now.
                     if (!is_error || stopped)
                         && let Some(session) = &mut state.session
                     {
                         session.saved = true;
                     }
-                }
+                    if stopped {
+                        "The user stopped me before I finished.".into()
+                    } else if is_error {
+                        let error =
+                            result.unwrap_or_else(|| "The manager ran into an error.".into());
+                        state.error = Some(error.clone());
+                        format!("I ran into an error: {error}")
+                    } else {
+                        result
+                            .filter(|reply| !reply.trim().is_empty())
+                            .unwrap_or_else(|| "Finished, with nothing to add.".into())
+                    }
+                };
                 self.changed();
+                self.report(outcome);
             }
             _ => {}
         }
@@ -586,9 +678,10 @@ impl Worker {
             state.stopping = false;
             state.draft.clear();
             state.approval = None;
-            state.error = Some(message);
+            state.error = Some(message.clone());
         }
         self.changed();
+        self.report(format!("I ran into an error: {message}"));
     }
 
     async fn record(&mut self, role: Role, body: &str) {
@@ -706,6 +799,14 @@ impl Worker {
             ])
             .current_dir(dir)
             .env("SPOOL_ADDR", &config.spool_addr)
+            // Lets `spool` tell the root manager from the others.
+            .env(
+                "SPOOL_MANAGER",
+                match self.scope {
+                    Scope::Root => "root".to_owned(),
+                    Scope::Task(id) => id.0.to_string(),
+                },
+            )
             .env("PATH", path_with_spool())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -746,13 +847,16 @@ pub fn path_with_spool() -> OsString {
     std::env::join_paths(dirs).unwrap_or(current)
 }
 
-fn task_prompt(task: &Task) -> String {
-    let name = match &task.reference {
+fn task_name(task: &Task) -> String {
+    match &task.reference {
         Some(reference) => format!("{reference} ({})", task.title),
         None => format!("#{} ({})", task.id.0, task.title),
-    };
+    }
+}
+
+fn task_prompt(task: &Task) -> String {
     let role = TASK_PROMPT
-        .replace("{task}", &name)
+        .replace("{task}", &task_name(task))
         .replace("{id}", &task.id.0.to_string());
     format!("{PROMPT}\n{role}")
 }
@@ -815,7 +919,9 @@ fn message_view(message: Message) -> MessageView {
             Role::User => ApiRole::User,
             Role::Manager => ApiRole::Manager,
             Role::Tool => ApiRole::Tool,
+            Role::Peer => ApiRole::Peer,
         },
+        from_task: message.from_task_id.map(|id| id.0),
         body: message.body,
         // A tool message whose input cannot be read is shown by its body alone.
         tool: message
@@ -1194,6 +1300,80 @@ mod tests {
         let view = eventually(&manager, |view| view.error.is_some()).await;
 
         assert!(view.error.unwrap().contains("does not exist"));
+    }
+
+    #[tokio::test]
+    async fn a_task_manager_answers_the_root_manager_but_not_about_the_users_turns() {
+        let rig = managers_running(FAKE_CLAUDE).await;
+        let task = rig.task("export", Some(&new_folder())).await;
+        let root = rig.managers.get(Scope::Root).await.unwrap();
+        let export = rig.managers.get(Scope::Task(task.id)).await.unwrap();
+
+        let asked = export.hear("where are you?".into(), Scope::Root).await;
+        asked.unwrap();
+        let told = eventually(&export, |view| !view.busy && view.messages.len() == 2).await;
+        let heard = eventually(&root, |view| !view.busy && view.messages.len() == 3).await;
+
+        assert_eq!(told.messages[0].role, ApiRole::Peer);
+        assert_eq!(told.messages[0].body, "where are you?");
+        assert_eq!(told.messages[0].from_task, None);
+        assert_eq!(heard.messages[0].role, ApiRole::Peer);
+        assert_eq!(heard.messages[0].body, "ok");
+        assert_eq!(heard.messages[0].from_task, Some(task.id.0));
+        assert_eq!(heard.messages[2].body, "On it.");
+
+        export.say("where are you?".into()).await.unwrap();
+        eventually(&export, |view| !view.busy && view.messages.len() == 4).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        assert_eq!(root.view().await.unwrap().messages.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn what_another_manager_says_waits_until_the_manager_is_free() {
+        let rig = managers_running(FAKE_CLAUDE).await;
+        let task = rig.task("export", Some(&new_folder())).await;
+        let root = rig.managers.get(Scope::Root).await.unwrap();
+        let export = rig.managers.get(Scope::Task(task.id)).await.unwrap();
+        export.say("delete the old task".into()).await.unwrap();
+        eventually(&export, |view| view.approval.is_some()).await;
+
+        export.hear("hello".into(), Scope::Root).await.unwrap();
+        export.answer(false).await.unwrap();
+        let view = eventually(&export, |view| !view.busy && view.messages.len() == 6).await;
+        let heard = eventually(&root, |view| !view.messages.is_empty()).await;
+
+        assert_eq!(
+            transcript(&view)[2..],
+            [
+                (ApiRole::Manager, "Left alone."),
+                (ApiRole::Peer, "hello"),
+                (ApiRole::Tool, "spool queue"),
+                (ApiRole::Manager, "On it."),
+            ]
+        );
+        assert_eq!(heard.messages[0].body, "On it.");
+    }
+
+    #[tokio::test]
+    async fn the_root_manager_hears_of_a_turn_that_was_cleared_or_stopped() {
+        let rig = managers_running(FAKE_CLAUDE).await;
+        let task = rig.task("export", Some(&new_folder())).await;
+        let root = rig.managers.get(Scope::Root).await.unwrap();
+        let export = rig.managers.get(Scope::Task(task.id)).await.unwrap();
+        let ask = || export.hear("delete the old task".into(), Scope::Root);
+
+        ask().await.unwrap();
+        eventually(&export, |view| view.approval.is_some()).await;
+        export.new_conversation().await;
+        let heard = eventually(&root, |view| !view.busy && view.messages.len() == 3).await;
+        assert!(heard.messages[0].body.contains("cleared"), "{heard:?}");
+
+        ask().await.unwrap();
+        eventually(&export, |view| view.approval.is_some()).await;
+        export.stop().await.unwrap();
+        let heard = eventually(&root, |view| !view.busy && view.messages.len() == 6).await;
+        assert!(heard.messages[3].body.contains("stopped"), "{heard:?}");
     }
 
     #[tokio::test]

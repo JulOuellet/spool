@@ -47,8 +47,18 @@ root manager for the whole board and one manager per task; a chat's scope is
 
 - A task manager does the task's work, through one subagent per item. Items
   have no session of their own. The board is the shared memory: managers and
-  subagents record progress with `spool`, and the root manager learns how a
-  task is going by reading the board (it cannot message task managers yet).
+  subagents record progress with `spool`.
+- The root manager treats task managers like subagents the user can also talk
+  to. `spool tell <task> <message>` (`POST /chat/instructions?task=`) puts its
+  instruction in the task's conversation as a `peer` message; when that turn
+  ends, however it ends, the outcome is put in the root manager's conversation
+  as a `peer` message naming the task (`from_task`). Turns the user started are
+  not reported. What a manager hears from another one waits while it is busy;
+  what the user types is refused then. `spool chat [task]` prints the end of a
+  conversation. spoold sets `SPOOL_MANAGER` (`root` or the task id) for its
+  managers, and `spool tell` only runs for `root`.
+- Workers never call each other: a task manager's worker sends a `Report` over
+  a channel, and `Managers::pass_on` hands it to the root manager.
 - spoold starts `claude` in its streaming JSON mode (one JSON document per line
   on stdin and stdout) when a manager is first sent a message. The root manager
   runs in the `manager` folder next to the database (or `SPOOL_MANAGER_DIR`); a
@@ -69,7 +79,7 @@ root manager for the whole board and one manager per task; a chat's scope is
   also has a `CLAUDE.md` that belongs to the user and is created once.
 - `chat_sessions` records each conversation and its scope; the newest one of a
   scope is its current one. Finished messages are stored in `chat_messages`
-  (user, manager, tool). A tool message keeps the tool, its input and, once it
+  (user, manager, tool, peer). A tool message keeps the tool, its input and, once it
   arrives, its output (cut to 20 000 characters), matched by Claude Code's id for
   the call.
 - The model shown in the chat comes from Claude Code's output: the `system` line at

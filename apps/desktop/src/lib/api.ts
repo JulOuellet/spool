@@ -46,9 +46,12 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 
 export interface ChatMessage {
   id: number
-  // 'tool' is something the manager did; its body is the command.
-  role: 'user' | 'manager' | 'tool'
+  // 'tool' is something the manager did; its body is the command. 'peer' is another
+  // manager speaking: the main one in a task's chat, a task's one in the main chat.
+  role: 'user' | 'manager' | 'tool' | 'peer'
   body: string
+  // For a peer message, the task whose manager said it; null for the main manager.
+  from_task: number | null
   // For a tool message, the tool call itself; null on messages from before these were kept.
   tool: ToolCall | null
   created_at: string

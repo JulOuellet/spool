@@ -25,6 +25,9 @@ pub enum Role {
     User,
     Manager,
     Tool,
+    /// Said by another manager: the root manager in a task's conversation, a task's
+    /// manager in the root manager's.
+    Peer,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -35,6 +38,9 @@ pub struct MessageView {
     /// For a tool message, the tool call itself. Absent on messages recorded before
     /// tool calls were kept.
     pub tool: Option<ToolCall>,
+    /// For a peer message: the task whose manager said it; `null` for the root manager,
+    /// and for a task that has since been deleted.
+    pub from_task: Option<i64>,
     pub created_at: DateTime<Utc>,
 }
 
