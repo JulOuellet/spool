@@ -14,6 +14,7 @@
   } from './chat.svelte'
   import { IMAGE_TYPES, imageUrl, MAX_IMAGE_BYTES, MAX_IMAGES, type ChatMessage } from './api'
   import { renderMarkdown, renderMarkdownOnce } from './markdown'
+  import SlashMenu from './SlashMenu.svelte'
   import Terminal from './Terminal.svelte'
   import ToolCall from './ToolCall.svelte'
 
@@ -61,6 +62,7 @@
 
   let text = $state('')
   let log = $state<HTMLElement>()
+  let menu = $state<SlashMenu>()
 
   // Also called when an image has loaded, which is when its height is known.
   const scrollDown = () => log?.scrollTo({ top: log.scrollHeight })
@@ -144,6 +146,7 @@
   }
 
   function onkeydown(event: KeyboardEvent) {
+    if (menu?.onkeydown(event)) return
     // Enter sends; Shift+Enter starts a new line.
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault()
@@ -320,6 +323,7 @@
     </div>
 
     <form onsubmit={(event) => (event.preventDefault(), submit())}>
+      <SlashMenu bind:this={menu} bind:text />
       {#if attached.length > 0}
         <div class="attached">
           {#each attached as url, index}

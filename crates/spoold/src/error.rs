@@ -47,6 +47,9 @@ impl IntoResponse for ApiError {
                 "the manager is not working on anything",
             )
                 .into_response(),
+            Self::Refused(Refusal::Claude(message)) => {
+                (StatusCode::BAD_GATEWAY, message).into_response()
+            }
             Self::Forbidden(message) => (StatusCode::FORBIDDEN, message).into_response(),
             Self::Failed(message) => {
                 error!(message, "request failed");

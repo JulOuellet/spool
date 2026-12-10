@@ -100,6 +100,31 @@ export interface ChatView {
   model: string | null
 }
 
+// A slash command of a manager's Claude Code.
+export interface CommandView {
+  // Without the slash.
+  name: string
+  description: string
+  // What may follow the name, such as `[on|off]`; empty when nothing does.
+  argument_hint: string
+  // The arguments to pick from, when the hint is nothing but a list of them.
+  choices: string[]
+}
+
+export interface ModelView {
+  // What to ask for: an alias such as `opus`, or a full model name.
+  value: string
+  name: string
+  description: string
+  // The full name of the model the value stands for, as `ChatView.model` reports it.
+  resolved: string | null
+}
+
+export interface CommandsView {
+  commands: CommandView[]
+  models: ModelView[]
+}
+
 export interface ManagerStatus {
   // The task whose manager it is; null for the root manager.
   task_id: number | null
@@ -181,6 +206,10 @@ export const api = {
   stop: (task: number | null) => request<void>('POST', scoped('/chat/stop', task)),
   newConversation: (task: number | null) =>
     request<void>('POST', scoped('/chat/conversations', task)),
+  // Starts the manager's Claude Code when it is not running, to ask it.
+  commands: (task: number | null) => request<CommandsView>('GET', scoped('/chat/commands', task)),
+  setModel: (model: string, task: number | null) =>
+    request<void>('POST', scoped('/chat/model', task), { model }),
 }
 
 export interface StreamHandlers {

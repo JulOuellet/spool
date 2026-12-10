@@ -1,10 +1,34 @@
 #!/bin/sh
 # Stands in for Claude Code in tests: answers each line on stdin the way `claude` would
 # in its streaming JSON mode.
+model=claude-test-1
+
+# The text value of the field named $2 in the JSON line $1.
+field() {
+    rest=${1#*\"$2\":\"}
+    echo "${rest%%\"*}"
+}
+
 while IFS= read -r line; do
     case "$line" in
     *'"subtype":"interrupt"'*)
         echo '{"type":"result","subtype":"error_during_execution","is_error":true}'
+        ;;
+    *'"subtype":"initialize"'*)
+        echo '{"type":"control_response","response":{"subtype":"success","request_id":"'"$(field "$line" request_id)"'","response":{"commands":[{"name":"deploy","description":"Ship it (project)","argumentHint":"[target]"},{"name":"review","description":"A long text about when to review.","menuDescription":"Review the diff","argumentHint":""},{"name":"model","description":"Set the AI model","argumentHint":"<model>","builtin":true},{"name":"fast","description":"Toggle fast mode","argumentHint":"[on|off]"},{"name":"clear","description":"Start a new session","argumentHint":"[name]","aliases":["reset","new"]},{"name":"vim","description":"Edit like in vim","argumentHint":""},{"name":"__internal","description":"Not for people","argumentHint":""}],"models":[{"value":"default","resolvedModel":"claude-test-1","displayName":"Default (recommended)","description":"Test 1 · For everyday tasks"},{"value":"quick","resolvedModel":"claude-quick-test","displayName":"Quick","description":"Fastest"}],"account":{}}}}'
+        ;;
+    *'"subtype":"set_model"'*)
+        id=$(field "$line" request_id)
+        case "$(field "$line" model)" in
+        nonsense)
+            echo '{"type":"control_response","response":{"subtype":"error","request_id":"'"$id"'","error":"Model '"'nonsense'"' not found"}}'
+            ;;
+        *)
+            model=claude-$(field "$line" model)-test
+            echo '{"type":"user","isReplay":true,"message":{"role":"user","content":"<local-command-stdout>Set model</local-command-stdout>"}}'
+            echo '{"type":"control_response","response":{"subtype":"success","request_id":"'"$id"'","response":{"model":"'"$model"'"}}}'
+            ;;
+        esac
         ;;
     *'"behavior":"allow"'*)
         echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Deleted."}]}}'
@@ -38,7 +62,7 @@ while IFS= read -r line; do
         echo '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
         ;;
     *)
-        echo '{"type":"system","subtype":"init","session_id":"x","model":"claude-test-1"}'
+        echo '{"type":"system","subtype":"init","session_id":"x","model":"'"$model"'","terminal_slash_commands":["vim"]}'
         echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"On "}}}'
         echo 'not json at all'
         echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t0","name":"Bash","input":{"command":"spool queue"}}]}}'

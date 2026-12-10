@@ -87,6 +87,46 @@ pub struct ChatView {
     pub model: Option<String>,
 }
 
+/// What a manager's Claude Code offers in the chat, as Claude Code itself reports it.
+/// Two commands are not for sending as messages: `model` is answered with
+/// `POST /chat/model`, and `clear` is spoold's own, for `POST /chat/conversations`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommandsView {
+    pub commands: Vec<CommandView>,
+    /// The models `POST /chat/model` accepts.
+    pub models: Vec<ModelView>,
+}
+
+/// A slash command: sent as a message that starts with `/` and its name.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommandView {
+    /// Without the slash.
+    pub name: String,
+    pub description: String,
+    /// What may follow the name, in Claude Code's words, such as `[on|off]`; empty when
+    /// nothing does.
+    pub argument_hint: String,
+    /// The arguments to pick from, when the hint is nothing but a list of them.
+    pub choices: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelView {
+    /// What to ask for: an alias such as `opus`, or a full model name.
+    pub value: String,
+    pub name: String,
+    pub description: String,
+    /// The full name of the model the value stands for, as `ChatView::model` reports it.
+    pub resolved: Option<String>,
+}
+
+/// The model a manager should run on from now on.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetModel {
+    /// A `value` of one of the manager's models.
+    pub model: String,
+}
+
 /// What a manager is doing right now. Managers that have not been spoken to since spoold
 /// started are idle and not listed.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]

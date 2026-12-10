@@ -143,6 +143,12 @@ export function stop() {
   send(api.stop(chat.task))
 }
 
+// The header shows the new model once spoold announces it through the event stream.
+export function setModel(model: string) {
+  chat.error = null
+  send(api.setModel(model, chat.task))
+}
+
 export function newConversation() {
   send(api.newConversation(chat.task))
 }
