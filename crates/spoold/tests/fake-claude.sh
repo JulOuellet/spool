@@ -2,6 +2,8 @@
 # Stands in for Claude Code in tests: answers each line on stdin the way `claude` would
 # in its streaming JSON mode.
 model=claude-test-1
+# The tokens in the conversation: each message of the user adds some.
+context=0
 
 # The text value of the field named $2 in the JSON line $1.
 field() {
@@ -11,6 +13,12 @@ field() {
 
 while IFS= read -r line; do
     case "$line" in
+    *'"type":"user"'*) context=$((context + 1500)) ;;
+    esac
+    case "$line" in
+    *'"subtype":"get_context_usage"'*)
+        echo '{"type":"control_response","response":{"subtype":"success","request_id":"'"$(field "$line" request_id)"'","response":{"categories":[{"id":"messages","name":"Messages","tokens":'"$context"',"color":"purple","kind":"used"}],"totalTokens":'"$context"',"maxTokens":400000,"rawMaxTokens":400000,"autocompactSource":"experiment","autoWindow":400000,"percentage":1,"gridRows":[],"model":"'"$model"'","autoCompactThreshold":367000,"isAutoCompactEnabled":true,"apiUsage":{"input_tokens":2,"output_tokens":7,"cache_creation_input_tokens":128,"cache_read_input_tokens":'"$context"'}}}}'
+        ;;
     *'"subtype":"interrupt"'*)
         echo '{"type":"result","subtype":"error_during_execution","is_error":true}'
         ;;
@@ -70,7 +78,7 @@ while IFS= read -r line; do
         echo 'not json at all'
         echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t0","name":"Bash","input":{"command":"spool queue"}}]}}'
         echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t0","content":"The queue is empty.","is_error":false}]}}'
-        echo '{"type":"assistant","message":{"content":[{"type":"text","text":"On it."}]}}'
+        echo '{"type":"assistant","parent_tool_use_id":null,"message":{"model":"'"$model"'","content":[{"type":"text","text":"On it."}]}}'
         echo '{"type":"result","subtype":"success","is_error":false,"result":"On it."}'
         ;;
     esac

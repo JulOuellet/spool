@@ -13,7 +13,14 @@
     type ChatSize,
   } from './chat.svelte'
   import { forget, recall, recalled } from './history.svelte'
-  import { IMAGE_TYPES, imageUrl, MAX_IMAGE_BYTES, MAX_IMAGES, type ChatMessage } from './api'
+  import {
+    IMAGE_TYPES,
+    imageUrl,
+    MAX_IMAGE_BYTES,
+    MAX_IMAGES,
+    type ChatMessage,
+    type ContextUsage,
+  } from './api'
   import { renderMarkdown, renderMarkdownOnce } from './markdown'
   import SlashMenu from './SlashMenu.svelte'
   import Terminal from './Terminal.svelte'
@@ -159,6 +166,23 @@
     attach([...(picker?.files ?? [])])
     // So that choosing the same file again is noticed.
     if (picker) picker.value = ''
+  }
+
+  // From this share of the window on, the context is shown as nearly full.
+  const NEARLY_FULL = 0.8
+  const contextShare = $derived(chat.context ? chat.context.tokens / chat.context.window : 0)
+
+  // A number of tokens in short: 84k, 1M.
+  function short(tokens: number) {
+    if (tokens < 1000) return String(tokens)
+    if (tokens < 999_500) return `${Math.round(tokens / 1000)}k`
+    return `${Number((tokens / 1_000_000).toFixed(1))}M`
+  }
+
+  function contextTitle({ tokens, window }: ContextUsage) {
+    const exact = (count: number) => count.toLocaleString('en-US')
+    const percent = Math.round((tokens / window) * 100)
+    return `Context: ${exact(tokens)} of ${exact(window)} tokens (${percent}%). Claude Code summarises the conversation when it is nearly full.`
   }
 
   // Opens the slash menu on the models.
@@ -429,6 +453,15 @@
             >
               {chat.model}
             </button>
+          {/if}
+          {#if chat.context}
+            <span
+              class="context"
+              class:nearly-full={contextShare >= NEARLY_FULL}
+              title={contextTitle(chat.context)}
+            >
+              {short(chat.context.tokens)} / {short(chat.context.window)}
+            </span>
           {/if}
           <span class="hint">Enter to send · Shift+Enter for a new line</span>
           {#if chat.busy}
@@ -947,6 +980,18 @@
   .model-choice {
     padding: 0.15rem 0.5rem;
     font-size: 12px;
+  }
+
+  .context {
+    flex-shrink: 0;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    color: var(--muted);
+  }
+
+  .context.nearly-full {
+    color: var(--warning);
   }
 
   .hint {

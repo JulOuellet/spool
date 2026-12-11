@@ -86,6 +86,19 @@ pub struct ChatView {
     /// The model the manager runs on, as its Claude Code last said; `null` for a manager
     /// whose Claude Code never ran.
     pub model: Option<String>,
+    /// How full the conversation's context is; `null` until Claude Code has counted it,
+    /// which it does once the manager has replied.
+    pub context: Option<ContextView>,
+}
+
+/// The size of a conversation's context, in tokens, as Claude Code last counted it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextView {
+    /// The tokens the conversation takes up.
+    pub tokens: i64,
+    /// The size of the window it has to fit in. Claude Code summarises a conversation
+    /// shortly before it is full.
+    pub window: i64,
 }
 
 /// What a manager's Claude Code offers in the chat, as Claude Code itself reports it.

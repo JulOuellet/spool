@@ -106,6 +106,20 @@ root manager for the whole board and one manager per task; a chat's scope is
   Claude Code never ran has no model; the app then calls `GET /chat/commands` once
   (`chat.svelte.ts`), which starts Claude Code without reaching a model. Reading a chat
   (`GET /chat`, `spool chat`) starts nothing.
+- Context usage: the chat input shows how full the conversation's context is, such as
+  `84k / 400k` (`ChatView.context`, in tokens; the exact numbers are in the tooltip, and
+  it turns to the warning colour from 80%). The numbers are Claude Code's own: its answer
+  to a `get_context_usage` request with `detail: "summary"` (`totalTokens` and
+  `maxTokens`), which it gives at once, also during a turn, from the usage the model last
+  reported, without reaching a model. spoold never adds up `usage` itself. The worker
+  asks after each of the manager's own `assistant` messages (not its subagents', one
+  question at a time) and at the end of each turn, but only once a model has answered in
+  that Claude Code process: before that Claude Code answers with an estimate and with the
+  model's whole window, not the window it keeps the conversation within (seen with
+  2.1.337: 1 000 000, then 400 000; the `result` line's `contextWindow` also says
+  1 000 000). The last answer is stored with the conversation (`context_tokens` and
+  `context_window` on `chat_sessions`), so it is shown after a restart of spoold without
+  starting Claude Code, and a new conversation has none until its first reply.
 - Slash commands: a message that starts with `/` is a command of Claude Code, which
   handles it itself. Typing `/` in the chat lists them (`SlashMenu.svelte`), from
   `GET /chat/commands`: spoold starts the manager's Claude Code if need be and sends it an
