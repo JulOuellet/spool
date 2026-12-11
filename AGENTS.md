@@ -106,6 +106,12 @@ root manager for the whole board and one manager per task; a chat's scope is
   start a conversation spoold knows nothing of; spoold lists a `clear` of its own, for
   which the app starts a new conversation. A command whose hint is a plain list
   (`[on|off]`) offers those as choices.
+- Prompt history: in the chat input the up arrow on the first row, and the down arrow on
+  the last, walk through the prompts the user sent in the shown conversation
+  (`history.svelte.ts`). They are read from the conversation's `user` messages, so
+  nothing is stored for it and a cleared chat starts with none. Rows are the drawn ones:
+  the text is laid out again in a hidden element to know where it wrapped. A recalled
+  prompt that is a command does not open the command list until it is edited.
 - `/model` is not sent as a message: `POST /chat/model` sends a `set_model` request, and
   Claude Code's answer names the model now shown. It is refused while the manager is
   working. The choice holds for one Claude Code process, so the manager's worker keeps

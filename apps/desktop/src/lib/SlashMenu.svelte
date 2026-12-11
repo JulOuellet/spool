@@ -4,7 +4,8 @@
   import { api, type CommandView, type CommandsView } from './api'
   import { chat, newConversation, say, setModel } from './chat.svelte'
 
-  let { text = $bindable() }: { text: string } = $props()
+  // `quiet`: the text is a prompt recalled from the history, not a command being typed.
+  let { text = $bindable(), quiet = false }: { text: string; quiet?: boolean } = $props()
 
   interface Row {
     label: string
@@ -28,7 +29,7 @@
   // A command is a single line that starts with a slash: a name, then maybe an argument.
   const typed = $derived(text.includes('\n') ? null : /^\/(\S*)(\s+(.*))?$/.exec(text))
   // Nothing can be sent while the manager works.
-  const slash = $derived(typed !== null && !chat.busy)
+  const slash = $derived(typed !== null && !chat.busy && !quiet)
 
   // Asked for each time a command is begun: spoold starts the manager's Claude Code to
   // know, and the commands can change during a conversation.
