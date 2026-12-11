@@ -72,14 +72,16 @@ fn core_response(err: spool_core::Error) -> Response {
         | Error::SelfDependency
         | Error::DependencyAcrossTasks
         | Error::DependencyCycle
-        | Error::NotQueued(_)) => (StatusCode::BAD_REQUEST, err.to_string()).into_response(),
+        | Error::EmptyRequest
+        | Error::ItemOfAnotherTask) => (StatusCode::BAD_REQUEST, err.to_string()).into_response(),
         err @ Error::DuplicateRef(_) => (StatusCode::CONFLICT, err.to_string()).into_response(),
         err @ Error::ImageTooLarge => {
             (StatusCode::PAYLOAD_TOO_LARGE, err.to_string()).into_response()
         }
-        err @ (Error::TaskNotFound(_) | Error::ItemNotFound(_) | Error::ImageNotFound(_)) => {
-            (StatusCode::NOT_FOUND, err.to_string()).into_response()
-        }
+        err @ (Error::TaskNotFound(_)
+        | Error::ItemNotFound(_)
+        | Error::RequestNotFound(_)
+        | Error::ImageNotFound(_)) => (StatusCode::NOT_FOUND, err.to_string()).into_response(),
         Error::Database(err) => {
             error!(%err, "database error");
             (StatusCode::INTERNAL_SERVER_ERROR, "internal error").into_response()

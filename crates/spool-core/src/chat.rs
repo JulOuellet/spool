@@ -176,6 +176,9 @@ pub struct Message {
     pub tool_failed: bool,
     /// For a peer message: the task whose manager said it, when it was not the root manager.
     pub from_task_id: Option<TaskId>,
+    /// For a user message: whether the user said it by handling a request in the queue
+    /// rather than by typing it in the chat.
+    pub from_queue: bool,
     pub created_at: DateTime<Utc>,
     // Not a column: filled from chat_images. The images themselves are read one by one.
     #[sqlx(skip)]
@@ -260,6 +263,16 @@ impl ChatService {
         }
         let mut conn = self.pool.acquire().await?;
         Ok(insert(&mut conn, session_id, role, body, None, None).await?)
+    }
+
+    /// Records what the user let the manager know by handling a request in the queue.
+    pub async fn append_from_queue(&self, session_id: &str, body: &str) -> Result<Message> {
+        let body = body.trim();
+        if body.is_empty() {
+            return Err(Error::EmptyMessage);
+        }
+        let mut conn = self.pool.acquire().await?;
+        Ok(insert_from_queue(&mut conn, session_id, body).await?)
     }
 
     /// Records what the user said, with the images attached to it. The text may be empty
@@ -462,6 +475,22 @@ async fn insert(
     .bind(tool.map(|tool| tool.input))
     .bind(tool.map(|tool| tool.id))
     .bind(from_task)
+    .fetch_one(conn)
+    .await
+}
+
+async fn insert_from_queue(
+    conn: &mut SqliteConnection,
+    session_id: &str,
+    body: &str,
+) -> sqlx::Result<Message> {
+    sqlx::query_as(
+        "INSERT INTO chat_messages (session_id, role, body, from_queue) \
+         VALUES (?, ?, ?, true) RETURNING *",
+    )
+    .bind(session_id)
+    .bind(Role::User)
+    .bind(body)
     .fetch_one(conn)
     .await
 }
@@ -814,6 +843,24 @@ mod tests {
         let history = chat.history("root-1").await.unwrap();
         assert_eq!(history[0].body, "Shipped.");
         assert_eq!(history[0].from_task_id, None);
+    }
+
+    #[tokio::test]
+    async fn a_message_from_the_queue_is_the_users_and_marked() {
+        let (chat, _) = services().await;
+        chat.start_session(Scope::Root, "a").await.unwrap();
+
+        chat.append("a", Role::User, "typed").await.unwrap();
+        chat.append_from_queue("a", " handled ").await.unwrap();
+        let empty = chat.append_from_queue("a", " ").await;
+        let history = chat.history("a").await.unwrap();
+
+        assert!(matches!(empty, Err(Error::EmptyMessage)));
+        assert_eq!(history.len(), 2);
+        assert!(!history[0].from_queue);
+        assert_eq!(history[1].role, Role::User);
+        assert_eq!(history[1].body, "handled");
+        assert!(history[1].from_queue);
     }
 
     #[tokio::test]

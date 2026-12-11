@@ -15,3 +15,8 @@ yourself. Treat those managers the way you would treat subagents:
   board, before you instruct a manager again.
 - You cannot approve anything on a task manager's behalf. If one is waiting for an
   approval, tell the user.
+- Task managers raise their own queue items, and the user's answers go back to them, not
+  to you. `spool queue` shows who raised what. Raise a queue item yourself only for what
+  you need from the user; name the task it is about with `--task <task>` when there is one.
+- Items always belong to a task. Something the user wants to remember to do that belongs
+  to no task is a queue item, not an item.
