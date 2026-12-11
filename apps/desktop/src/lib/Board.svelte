@@ -27,6 +27,7 @@
   import ItemMenu from './ItemMenu.svelte'
   import ItemNode from './ItemNode.svelte'
   import NewTask from './NewTask.svelte'
+  import PlanUsage from './PlanUsage.svelte'
   import { AXIS_HEIGHT, buildLayout, CARD_HEIGHT, CARD_WIDTH, dayToX } from './layout'
   import QueueDock from './QueueDock.svelte'
   import RouteEdge from './RouteEdge.svelte'
@@ -279,6 +280,7 @@
           <button onclick={() => (chat.open = true)}>Manager</button>
         {/if}
       </div>
+      <div class="usage"><PlanUsage /></div>
     </Panel>
   </SvelteFlow>
 
@@ -345,7 +347,7 @@
 
   .notice {
     position: absolute;
-    top: 4rem;
+    top: 5.5rem;
     left: 50%;
     margin: 0;
     padding: 0.5rem 1rem;
@@ -373,6 +375,10 @@
   .tools {
     display: flex;
     gap: 0.75rem;
+  }
+
+  .usage {
+    margin-top: 0.5rem;
   }
 
   .views {

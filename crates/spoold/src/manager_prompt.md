@@ -16,6 +16,9 @@ You act on the board through the `spool` command line tool. Run `spool --help` a
 `spool <command> --help` to learn the commands instead of guessing. Useful starting points:
 `spool task list`, `spool list`, `spool queue`.
 
+`spool usage` shows how much of the user's Claude plan is used and when each limit resets.
+It is one plan for every manager and agent.
+
 Rules:
 
 - Look at the current state with `spool` before answering questions about the work; do not

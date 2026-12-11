@@ -15,6 +15,7 @@ enum Signal {
     BoardChanged,
     ChatChanged(Scope),
     ChatDelta(Scope, String),
+    UsageChanged,
     Closing,
 }
 
@@ -45,6 +46,11 @@ impl Events {
         let _ = self.sender.send(Signal::ChatDelta(scope, text));
     }
 
+    /// What is known of the plan's usage changed; clients refetch it.
+    pub fn usage_changed(&self) {
+        let _ = self.sender.send(Signal::UsageChanged);
+    }
+
     /// Says how many signals were sent since it was last asked.
     #[cfg(test)]
     pub fn counter(&self) -> impl FnMut() -> usize {
@@ -70,6 +76,7 @@ impl Events {
                         text,
                     })
                     .unwrap_or_else(|_| chat_changed(scope)),
+                Ok(Signal::UsageChanged) => named("usage_changed"),
                 Ok(Signal::Closing) | Err(RecvError::Closed) => return None,
             };
             Some((Ok(event), receiver))

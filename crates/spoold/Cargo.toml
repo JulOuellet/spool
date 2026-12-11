@@ -8,7 +8,7 @@ anyhow = "1.0.105"
 base64 = "0.22.1"
 axum = { version = "0.8.9", features = ["ws"] }
 futures-util = { version = "0.3.34", default-features = false }
-chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
+chrono = { version = "0.4.45", default-features = false, features = ["std", "clock", "serde"] }
 spool-api = { version = "0.1.0", path = "../spool-api" }
 spool-core = { version = "0.1.0", path = "../spool-core" }
 tokio = { version = "1.54.1", features = ["full"] }

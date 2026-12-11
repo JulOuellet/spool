@@ -14,6 +14,7 @@ use crate::events::Events;
 use crate::manager::Managers;
 use crate::routes;
 use crate::terminal::Terminals;
+use crate::usage::PlanUsage;
 
 // The Vite dev server, and the origin the Electron shell serves the built app from.
 pub const ALLOWED_ORIGINS: [&str; 2] = ["http://localhost:5173", "spool://app"];
@@ -27,6 +28,7 @@ pub struct AppState {
     pub events: Events,
     pub managers: Managers,
     pub terminals: Terminals,
+    pub usage: PlanUsage,
 }
 
 // Lets a handler ask for just the service it needs with `State<ItemService>`.
@@ -69,6 +71,7 @@ pub fn router(state: AppState) -> Router {
         .merge(routes::settings::router())
         .merge(routes::tasks::router())
         .merge(routes::terminal::router())
+        .merge(routes::usage::router())
         .layer(middleware::from_fn_with_state(
             state.clone(),
             announce_changes,

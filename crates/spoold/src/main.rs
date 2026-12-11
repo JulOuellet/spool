@@ -4,6 +4,7 @@ mod http;
 mod manager;
 mod routes;
 mod terminal;
+mod usage;
 
 use std::io::IsTerminal;
 use std::net::SocketAddr;
@@ -18,11 +19,13 @@ use spool_core::db;
 use spool_core::items::ItemService;
 use spool_core::settings::SettingsService;
 use spool_core::tasks::TaskService;
+use spool_core::usage::UsageService;
 use terminal::Terminals;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::info;
 use tracing_subscriber::EnvFilter;
+use usage::PlanUsage;
 
 const DEFAULT_ADDR: &str = "127.0.0.1:7878";
 
@@ -51,7 +54,8 @@ async fn main() -> anyhow::Result<()> {
     let settings = SettingsService::new(pool.clone());
     let folders = Folders::new(manager_config, tasks.clone(), settings.clone());
     let chat = ChatService::new(pool.clone());
-    let managers = Managers::new(folders.clone(), chat.clone(), events.clone());
+    let usage = PlanUsage::new(UsageService::new(pool.clone()), events.clone());
+    let managers = Managers::new(folders.clone(), chat.clone(), events.clone(), usage.clone());
     let state = AppState {
         items: ItemService::new(pool.clone()),
         tasks,
@@ -60,6 +64,7 @@ async fn main() -> anyhow::Result<()> {
         events: events.clone(),
         managers,
         terminals: Terminals::new(folders),
+        usage,
     };
 
     axum::serve(listener, http::router(state))
