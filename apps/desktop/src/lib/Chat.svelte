@@ -479,7 +479,7 @@
     margin-left: auto;
     border-radius: 50%;
     background: var(--task);
-    animation: dot-working 1.4s step-end infinite;
+    animation: dot-working 1.4s var(--pulse) infinite;
   }
 
   .dot.asking {
@@ -698,12 +698,11 @@
   }
 
   .working {
-    animation: text-working 1.4s step-end infinite;
+    animation: text-working 1.4s var(--pulse) infinite;
   }
 
-  /* Markers that stay on for as long as a manager works switch between two states of a
-     colour. WebKitGTK redraws the whole window at the display's rate for as long as anything
-     animates smoothly or animates opacity, which takes most of a processor core. */
+  /* Markers that stay on for as long as a manager works animate a colour, never opacity,
+     in the steps or the fade that --pulse (app.css) allows. */
   @keyframes dot-working {
     50% {
       background-color: color-mix(in oklab, var(--task) 40%, transparent);
