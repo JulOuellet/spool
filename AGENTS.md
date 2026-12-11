@@ -92,7 +92,7 @@ root manager for the whole board and one manager per task; a chat's scope is
   per message. That route alone accepts a request body larger than axum's 2 MiB.
   A migration that rebuilds `chat_messages` has to carry `chat_images` over too:
   dropping the old table deletes its images through the foreign key.
-- The model shown under the chat title is the last one Claude Code named, never a guess
+- The model shown in the chat's text box, where it is also the button that changes it, is the last one Claude Code named, never a guess
   of spoold's. Claude Code names it in its answer to a `get_settings` request
   (`applied.model`), which the worker sends each time it starts Claude Code; in the
   `system` line at the start of every turn; in each of the manager's own `assistant`
