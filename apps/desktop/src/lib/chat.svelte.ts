@@ -133,6 +133,11 @@ export function statusOf(taskId: number | null): ManagerStatus | undefined {
   return chat.statuses.find((status) => status.task_id === taskId)
 }
 
+// Whether a running subagent of some manager works on the item.
+export function workedOn(itemId: number): boolean {
+  return chat.statuses.some((status) => status.items.includes(itemId))
+}
+
 // Shows a manager's conversation. Moving around the board never does this by itself.
 export function selectChat(taskId: number | null) {
   chat.open = true

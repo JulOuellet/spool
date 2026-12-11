@@ -4,11 +4,13 @@
     enqueue,
     findItem,
     nearFocus,
+    numeric,
     openDependencies,
     queuePosition,
     taskColor,
     ui,
   } from './board.svelte'
+  import { workedOn } from './chat.svelte'
 
   let { id }: NodeProps = $props()
 
@@ -38,6 +40,9 @@
     style:--task={taskColor(item.taskId)}
   >
     <Handle type="target" position={Position.Left} />
+    {#if workedOn(numeric(id))}
+      <span class="working" title="A subagent is working on it">working</span>
+    {/if}
     <div class="title">{item.title}</div>
     <div class="meta">
       <span class="state"><span class="dot"></span>{state.label}</span>
@@ -116,6 +121,32 @@
     -webkit-line-clamp: 2;
     line-clamp: 2;
     -webkit-box-orient: vertical;
+  }
+
+  /* Sits on the card's top edge, so that it takes no room from the title. */
+  .working {
+    position: absolute;
+    top: -9px;
+    right: 10px;
+    padding: 0 0.45rem;
+    font-size: 11px;
+    color: var(--task);
+    background: var(--raised);
+    border: 1px solid color-mix(in oklab, var(--task) 50%, transparent);
+    border-radius: 999px;
+    animation: working 1.4s ease-in-out infinite;
+  }
+
+  @keyframes working {
+    50% {
+      opacity: 0.45;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .working {
+      animation: none;
+    }
   }
 
   .meta {

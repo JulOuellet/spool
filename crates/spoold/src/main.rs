@@ -55,9 +55,16 @@ async fn main() -> anyhow::Result<()> {
     let folders = Folders::new(manager_config, tasks.clone(), settings.clone());
     let chat = ChatService::new(pool.clone());
     let usage = PlanUsage::new(UsageService::new(pool.clone()), events.clone());
-    let managers = Managers::new(folders.clone(), chat.clone(), events.clone(), usage.clone());
+    let items = ItemService::new(pool.clone());
+    let managers = Managers::new(
+        folders.clone(),
+        chat.clone(),
+        items.clone(),
+        events.clone(),
+        usage.clone(),
+    );
     let state = AppState {
-        items: ItemService::new(pool.clone()),
+        items,
         tasks,
         settings,
         chat,

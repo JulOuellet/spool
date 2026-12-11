@@ -21,6 +21,7 @@ use spool_api::chat::{
 use spool_core::chat::{
     self, ChatService, ContextUsage, ManagerModel, Message, NewImage, Role, Scope, ToolCall,
 };
+use spool_core::items::{ItemId, ItemService};
 use spool_core::settings::SettingsService;
 use spool_core::tasks::{Task, TaskService};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
@@ -35,7 +36,7 @@ use crate::usage::{PlanUsage, RateLimitInfo};
 
 mod subagents;
 
-use subagents::{Change, Subagents, TaskLine};
+use subagents::{Change, Subagents, TaskLine, items_ran};
 
 const PROMPT: &str = include_str!("manager_prompt.md");
 const ROOT_PROMPT: &str = include_str!("manager_prompt_root.md");
@@ -151,6 +152,7 @@ impl Folders {
 pub struct Managers {
     folders: Folders,
     chat: ChatService,
+    items: ItemService,
     events: Events,
     usage: PlanUsage,
     // An async lock, because starting a manager reads the database while holding it.
@@ -165,11 +167,18 @@ struct Report {
 }
 
 impl Managers {
-    pub fn new(folders: Folders, chat: ChatService, events: Events, usage: PlanUsage) -> Self {
+    pub fn new(
+        folders: Folders,
+        chat: ChatService,
+        items: ItemService,
+        events: Events,
+        usage: PlanUsage,
+    ) -> Self {
         let (reports, inbox) = mpsc::unbounded_channel();
         let managers = Self {
             folders,
             chat,
+            items,
             events,
             usage,
             started: Arc::default(),
@@ -213,6 +222,12 @@ impl Managers {
                     task_id: scope.task_id().map(|id| id.0),
                     busy: state.busy || state.subagents.any_running(),
                     asking: state.approval.is_some(),
+                    items: state
+                        .subagents
+                        .running_items()
+                        .iter()
+                        .map(|id| id.0)
+                        .collect(),
                 }
             })
             .collect()
@@ -363,6 +378,7 @@ impl Manager {
         let Managers {
             folders,
             chat,
+            items,
             events,
             usage,
             reports,
@@ -389,6 +405,7 @@ impl Manager {
             scope,
             folders: folders.clone(),
             chat: chat.clone(),
+            items,
             events,
             usage,
             state: Arc::clone(&state),
@@ -551,6 +568,7 @@ struct Worker {
     scope: Scope,
     folders: Folders,
     chat: ChatService,
+    items: ItemService,
     events: Events,
     usage: PlanUsage,
     state: Arc<Mutex<State>>,
@@ -976,6 +994,20 @@ impl Worker {
         }
     }
 
+    /// The first of the items named by a subagent that it can be linked to: one that
+    /// exists and belongs to this manager's task. The root manager has no task.
+    async fn own_item(&self, named: impl IntoIterator<Item = i64>) -> Option<ItemId> {
+        let task = self.scope.task_id()?;
+        for id in named {
+            match self.items.get(ItemId(id)).await {
+                Ok(item) if item.task_id == Some(task) => return Some(item.id),
+                Ok(_) | Err(spool_core::Error::ItemNotFound(_)) => {}
+                Err(err) => warn!(%err, "could not look up a subagent's item"),
+            }
+        }
+        None
+    }
+
     /// Handles one line of Claude Code's output.
     async fn read(&mut self, line: &str) {
         let output = match serde_json::from_str::<Output>(line) {
@@ -1003,7 +1035,11 @@ impl Worker {
                 task,
             } => {
                 if let Some(task) = task {
-                    let change = lock(&self.state).subagents.task_line(task, Utc::now());
+                    // Looked up before the lock is taken, which cannot be held while waiting.
+                    let item = self.own_item(task.described_item()).await;
+                    let change = lock(&self.state)
+                        .subagents
+                        .task_line(task, item, Utc::now());
                     self.subagents_changed(change);
                 }
                 {
@@ -1026,7 +1062,10 @@ impl Worker {
                 message,
                 parent_tool_use_id: Some(parent),
             } => {
-                let change = lock(&self.state).subagents.said(&parent, message.content);
+                let item = self.own_item(items_ran(&message.content)).await;
+                let change = lock(&self.state)
+                    .subagents
+                    .said(&parent, message.content, item);
                 self.subagents_changed(change);
             }
             Output::User {
@@ -1687,6 +1726,7 @@ mod tests {
 
     use spool_api::chat::SubagentStatus;
     use spool_api::usage::UsageView;
+    use spool_core::items::NewItem;
     use spool_core::settings::Settings;
     use spool_core::tasks::NewTask;
     use spool_core::usage::UsageService;
@@ -1698,6 +1738,7 @@ mod tests {
     struct Rig {
         managers: Managers,
         tasks: TaskService,
+        items: ItemService,
         settings: SettingsService,
         limits: UsageService,
     }
@@ -1733,10 +1774,13 @@ mod tests {
         let folders = Folders::new(config, tasks.clone(), settings.clone());
         let limits = UsageService::new(pool.clone());
         let usage = PlanUsage::new(limits.clone(), Events::new());
-        let managers = Managers::new(folders, ChatService::new(pool), Events::new(), usage);
+        let items = ItemService::new(pool.clone());
+        let chat = ChatService::new(pool);
+        let managers = Managers::new(folders, chat, items.clone(), Events::new(), usage);
         Rig {
             managers,
             tasks,
+            items,
             settings,
             limits,
         }
@@ -1814,7 +1858,10 @@ mod tests {
     /// The same manager after a restart of spoold, which keeps nothing but the database.
     async fn restarted(manager: &Manager) -> Manager {
         let (folders, chat) = (manager.folders.clone(), manager.chat.clone());
-        let managers = Managers::new(folders, chat, Events::new(), usage_elsewhere().await);
+        let database = folders.config().dir.with_file_name("spool.db");
+        let items = ItemService::new(spool_core::db::open(&database).await.unwrap());
+        let usage = usage_elsewhere().await;
+        let managers = Managers::new(folders, chat, items, Events::new(), usage);
         managers.get(manager.scope).await.unwrap()
     }
 
@@ -2392,6 +2439,68 @@ mod tests {
         // Six at once: the message, the two Agent calls, the two subagents starting and
         // the background one's launch. Then one for the step and its count together.
         assert_eq!(announced(), 7);
+    }
+
+    fn items(view: &ChatView) -> Vec<Option<i64>> {
+        view.subagents
+            .iter()
+            .map(|subagent| subagent.item_id)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_subagent_is_linked_to_the_item_of_the_task_it_names() {
+        let rig = managers_running(FAKE_CLAUDE).await;
+        let export = rig.task("export", Some(&new_folder())).await;
+        let billing = rig.task("billing", Some(&new_folder())).await;
+        // Items 1 and 2 are the export's, item 3 is the billing's and there is no item 99.
+        for (title, task) in [
+            ("endpoint", &export),
+            ("importer", &export),
+            ("tax", &billing),
+        ] {
+            let new = NewItem {
+                title: title.into(),
+                task: Some(task.id.0.to_string()),
+                ..NewItem::default()
+            };
+            rig.items.create(new).await.unwrap();
+        }
+        let manager = rig.managers.get(Scope::Task(export.id)).await.unwrap();
+
+        manager.say("work on the items".into()).await.unwrap();
+        let view = eventually(&manager, |view| {
+            !view.busy && view.subagents.len() == 3 && view.subagents[2].tool_uses == 1
+        })
+        .await;
+
+        // By the description, by `spool start 2`, and not at all.
+        assert_eq!(items(&view), [Some(1), Some(2), None]);
+        let statuses = rig.managers.statuses().await;
+        assert_eq!(statuses[0].items, [1, 2]);
+
+        // An ended subagent keeps its item, which is no longer being worked on.
+        manager.say("wrap up the items".into()).await.unwrap();
+        let view = eventually(&manager, |view| !view.busy && view.messages.len() == 7).await;
+        assert_eq!(items(&view), [Some(1), Some(2), None]);
+        assert_eq!(view.subagents[2].status, SubagentStatus::Running);
+        assert!(rig.managers.statuses().await[0].items.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_root_managers_subagents_are_not_linked() {
+        let rig = managers_running(FAKE_CLAUDE).await;
+        let new = NewItem {
+            title: "one-off".into(),
+            ..NewItem::default()
+        };
+        rig.items.create(new).await.unwrap();
+        let manager = rig.managers.get(Scope::Root).await.unwrap();
+
+        manager.say("work on the items".into()).await.unwrap();
+        let view = eventually(&manager, |view| !view.busy && view.subagents.len() == 3).await;
+
+        assert_eq!(items(&view), [None, None, None]);
     }
 
     #[tokio::test]
