@@ -14,10 +14,12 @@ use base64::prelude::{BASE64_STANDARD, Engine as _};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use spool_api::chat::{
-    ApprovalView, ChatView, CommandView, CommandsView, ManagerStatus, MessageView, ModelView,
-    Role as ApiRole, ToolCall as ApiToolCall,
+    ApprovalView, ChatView, CommandView, CommandsView, ContextView, ManagerStatus, MessageView,
+    ModelView, Role as ApiRole, ToolCall as ApiToolCall,
 };
-use spool_core::chat::{self, ChatService, ManagerModel, Message, NewImage, Role, Scope, ToolCall};
+use spool_core::chat::{
+    self, ChatService, ContextUsage, ManagerModel, Message, NewImage, Role, Scope, ToolCall,
+};
 use spool_core::settings::SettingsService;
 use spool_core::tasks::{Task, TaskService};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
@@ -270,6 +272,8 @@ enum Pending {
     Offer,
     /// The settings in force, which name the model the next reply will come from.
     Settings,
+    /// How full the conversation's context is.
+    Context,
     Model {
         model: String,
         /// Absent when spoold asks again for the model the user chose earlier.
@@ -290,6 +294,9 @@ struct State {
     /// The model Claude Code last said it is running on, kept across restarts of spoold;
     /// unknown for a manager whose Claude Code never ran.
     model: Option<String>,
+    /// How full the conversation's context is, as Claude Code last counted it, kept across
+    /// restarts of spoold; unknown until the manager has replied in it.
+    context: Option<ContextUsage>,
     /// The commands and models of this session; unknown until Claude Code has started.
     offer: Option<Offer>,
     /// The commands Claude Code says only work in a terminal.
@@ -326,10 +333,15 @@ impl Manager {
             id: session.id,
             saved: session.has_replies,
         });
+        let context = match &session {
+            Some(session) => chat.context(&session.id).await?,
+            None => None,
+        };
         let ManagerModel { chosen, reported } = chat.model(scope).await?;
         let state = Arc::new(Mutex::new(State {
             session,
             model: reported,
+            context,
             ..State::default()
         }));
         let (commands, inbox) = mpsc::channel(COMMAND_BUFFER);
@@ -347,6 +359,7 @@ impl Manager {
             pending: HashMap::new(),
             waking: Vec::new(),
             chosen_model: chosen,
+            replied: false,
         };
         tokio::spawn(worker.run(inbox));
 
@@ -385,6 +398,9 @@ impl Manager {
             }),
             error: state.error.clone(),
             model: state.model.clone(),
+            context: state
+                .context
+                .map(|ContextUsage { tokens, window }| ContextView { tokens, window }),
         })
     }
 
@@ -503,6 +519,10 @@ struct Worker {
     /// The model the user chose, asked for again each time Claude Code is started,
     /// since it only holds for the process it was set in. Stored with `State::model`.
     chosen_model: Option<String>,
+    /// Whether a model has answered this Claude Code process. Until then Claude Code
+    /// names the model's whole window as the context's limit, not the one it keeps the
+    /// conversation within (seen with 2.1.337: 1 000 000 tokens, then 400 000).
+    replied: bool,
 }
 
 struct Claude {
@@ -717,6 +737,18 @@ impl Worker {
                     self.runs_on(model.to_owned()).await;
                 }
             }
+            // A Claude Code that cannot count leaves the chat without a figure.
+            Some(Pending::Context) => {
+                if let Ok(counted) = serde_json::from_value::<ContextAnswer>(answer.response)
+                    && counted.max_tokens > 0
+                {
+                    self.counted(ContextUsage {
+                        tokens: counted.total_tokens,
+                        window: counted.max_tokens,
+                    })
+                    .await;
+                }
+            }
             Some(Pending::Offer) => {
                 let outcome = match refused {
                     Some(error) => Err(error),
@@ -780,9 +812,36 @@ impl Worker {
         }
     }
 
+    /// Asks Claude Code how full the conversation's context is. It answers at once, also
+    /// during a turn, from what the model last reported: no model is reached.
+    async fn ask_context(&mut self) {
+        let request = json!({ "subtype": "get_context_usage", "detail": "summary" });
+        self.request(request, Pending::Context).await;
+    }
+
+    /// Notes how full Claude Code says the context is, when that is news.
+    async fn counted(&mut self, context: ContextUsage) {
+        let session = {
+            let mut state = lock(&self.state);
+            if state.context == Some(context) {
+                return;
+            }
+            let Some(session) = state.session.clone() else {
+                return;
+            };
+            state.context = Some(context);
+            session
+        };
+        if let Err(err) = self.chat.save_context(&session.id, context).await {
+            error!(%err, "could not save the size of the context");
+        }
+        self.changed();
+    }
+
     /// Lets go of Claude Code, which ends its process, and of what it was asked.
     fn end(&mut self) {
         self.claude = None;
+        self.replied = false;
         self.pending.clear();
         self.waking.clear();
     }
@@ -859,6 +918,11 @@ impl Worker {
                     && let Some(model) = message.model.filter(|model| !model.starts_with('<'))
                 {
                     self.runs_on(model).await;
+                    self.replied = true;
+                    // One question at a time is enough: the turn's end asks again.
+                    if !self.pending.values().any(|p| matches!(p, Pending::Context)) {
+                        self.ask_context().await;
+                    }
                 }
                 for block in message.content {
                     match block {
@@ -934,6 +998,9 @@ impl Worker {
                 };
                 self.changed();
                 self.report(outcome);
+                if self.replied {
+                    self.ask_context().await;
+                }
             }
             _ => {}
         }
@@ -1411,6 +1478,16 @@ struct Answer {
     response: Value,
 }
 
+/// Claude Code's answer to `get_context_usage`, of which this is the part spoold uses.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ContextAnswer {
+    total_tokens: i64,
+    /// The window Claude Code keeps the conversation within, which can be smaller than
+    /// the model's.
+    max_tokens: i64,
+}
+
 /// Claude Code's answer to `initialize`, of which this is the part spoold uses.
 #[derive(Deserialize)]
 struct Offer {
@@ -1630,6 +1707,37 @@ mod tests {
         manager.commands().await.unwrap();
         let current = |view: &ChatView| view.model.as_deref() == Some("claude-test-1");
         eventually(&manager, current).await;
+    }
+
+    #[tokio::test]
+    async fn the_context_is_counted_once_the_manager_has_replied() {
+        let manager = manager_running(FAKE_CLAUDE).await;
+        let counted = |tokens| {
+            let window = 400_000;
+            move |view: &ChatView| view.context == Some(ContextView { tokens, window })
+        };
+
+        // Starting Claude Code is not enough: what it would say then is an estimate.
+        manager.commands().await.unwrap();
+        eventually(&manager, |view| view.model.is_some()).await;
+        assert_eq!(manager.view().await.unwrap().context, None);
+
+        manager.say("hello".into()).await.unwrap();
+        eventually(&manager, counted(1500)).await;
+        manager.say("switch".into()).await.unwrap();
+        eventually(&manager, counted(3000)).await;
+
+        // Shown after a restart without starting Claude Code.
+        let manager = restarted(&manager).await;
+        assert!(counted(3000)(&manager.view().await.unwrap()));
+
+        manager.new_conversation().await;
+        let view = eventually(&manager, |view| view.messages.is_empty()).await;
+        assert_eq!(view.context, None);
+        assert_eq!(
+            restarted(&manager).await.view().await.unwrap().context,
+            None
+        );
     }
 
     #[tokio::test]

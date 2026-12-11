@@ -1,7 +1,13 @@
 // The conversations with the managers, kept current through spoold's event stream. One
 // is shown at a time: the root manager's, or one task's manager's.
 
-import { api, type Approval, type ChatMessage, type ManagerStatus } from './api'
+import {
+  api,
+  type Approval,
+  type ChatMessage,
+  type ContextUsage,
+  type ManagerStatus,
+} from './api'
 import { coalesced } from './coalesce'
 
 // Docked: a panel beside the board, as wide as the user made it. Focus: the whole window.
@@ -21,6 +27,7 @@ const blank = () => ({
   approval: null as Approval | null,
   error: null as string | null,
   model: null as string | null,
+  context: null as ContextUsage | null,
 })
 
 export const chat = $state({

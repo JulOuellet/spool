@@ -125,6 +125,18 @@ pub struct Session {
     pub has_replies: bool,
 }
 
+/// How full a conversation's context is, as Claude Code last counted it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::FromRow)]
+pub struct ContextUsage {
+    /// The tokens the conversation takes up.
+    #[sqlx(rename = "context_tokens")]
+    pub tokens: i64,
+    /// The size of the window it has to fit in. Claude Code summarises a conversation
+    /// shortly before it is full.
+    #[sqlx(rename = "context_window")]
+    pub window: i64,
+}
+
 /// What a manager runs on, kept so that it holds across restarts of the daemon.
 #[derive(Debug, Clone, Default, PartialEq, Eq, sqlx::FromRow)]
 pub struct ManagerModel {
@@ -209,6 +221,17 @@ impl ChatService {
     pub async fn current_session(&self, scope: Scope) -> Result<Option<Session>> {
         let mut conn = self.pool.acquire().await?;
         Ok(find_current_session(&mut conn, scope.task_id()).await?)
+    }
+
+    /// How full the conversation's context was when last saved, if it ever was.
+    pub async fn context(&self, session_id: &str) -> Result<Option<ContextUsage>> {
+        let mut conn = self.pool.acquire().await?;
+        Ok(find_context(&mut conn, session_id).await?)
+    }
+
+    pub async fn save_context(&self, session_id: &str, context: ContextUsage) -> Result<()> {
+        let mut conn = self.pool.acquire().await?;
+        Ok(update_context(&mut conn, session_id, context).await?)
     }
 
     /// What the scope's manager runs on, as far as it was ever saved.
@@ -361,6 +384,33 @@ async fn find_current_session(
     .bind(task_id)
     .fetch_optional(conn)
     .await
+}
+
+async fn find_context(
+    conn: &mut SqliteConnection,
+    session_id: &str,
+) -> sqlx::Result<Option<ContextUsage>> {
+    sqlx::query_as(
+        "SELECT context_tokens, context_window FROM chat_sessions \
+         WHERE id = ? AND context_tokens IS NOT NULL AND context_window IS NOT NULL",
+    )
+    .bind(session_id)
+    .fetch_optional(conn)
+    .await
+}
+
+async fn update_context(
+    conn: &mut SqliteConnection,
+    session_id: &str,
+    context: ContextUsage,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE chat_sessions SET context_tokens = ?, context_window = ? WHERE id = ?")
+        .bind(context.tokens)
+        .bind(context.window)
+        .bind(session_id)
+        .execute(conn)
+        .await?;
+    Ok(())
 }
 
 async fn find_model(
@@ -717,6 +767,23 @@ mod tests {
 
         assert!(!asked.has_replies);
         assert!(answered.has_replies);
+    }
+
+    #[tokio::test]
+    async fn a_context_count_belongs_to_one_session() {
+        let (chat, _) = services().await;
+        chat.start_session(Scope::Root, "a").await.unwrap();
+        assert_eq!(chat.context("a").await.unwrap(), None);
+
+        let counted = ContextUsage {
+            tokens: 84_000,
+            window: 200_000,
+        };
+        chat.save_context("a", counted).await.unwrap();
+        chat.start_session(Scope::Root, "b").await.unwrap();
+
+        assert_eq!(chat.context("a").await.unwrap(), Some(counted));
+        assert_eq!(chat.context("b").await.unwrap(), None);
     }
 
     #[tokio::test]

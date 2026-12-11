@@ -98,6 +98,16 @@ export interface ChatView {
   error: string | null
   // The model the manager runs on; null for a manager whose Claude Code never ran.
   model: string | null
+  // How full the conversation's context is; null until Claude Code has counted it, which
+  // it does once the manager has replied.
+  context: ContextUsage | null
+}
+
+// In tokens, as Claude Code last counted them.
+export interface ContextUsage {
+  tokens: number
+  // The size of the window the conversation has to fit in.
+  window: number
 }
 
 // A slash command of a manager's Claude Code.
