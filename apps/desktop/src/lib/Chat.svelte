@@ -23,6 +23,7 @@
   } from './api'
   import { renderMarkdown, renderMarkdownOnce } from './markdown'
   import SlashMenu from './SlashMenu.svelte'
+  import Subagents from './Subagents.svelte'
   import Terminal from './Terminal.svelte'
   import ToolCall from './ToolCall.svelte'
 
@@ -383,6 +384,8 @@
         <div class="error" role="alert">{chat.error}</div>
       {/if}
     </div>
+
+    <Subagents subagents={chat.subagents} />
 
     <form onsubmit={(event) => (event.preventDefault(), submit())}>
       <SlashMenu bind:this={menu} bind:text quiet={recalled(text)} />

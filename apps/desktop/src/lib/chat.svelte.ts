@@ -7,6 +7,7 @@ import {
   type ChatMessage,
   type ContextUsage,
   type ManagerStatus,
+  type Subagent,
 } from './api'
 import { coalesced } from './coalesce'
 
@@ -28,6 +29,7 @@ const blank = () => ({
   error: null as string | null,
   model: null as string | null,
   context: null as ContextUsage | null,
+  subagents: [] as Subagent[],
 })
 
 export const chat = $state({
