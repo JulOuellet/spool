@@ -12,6 +12,7 @@
     stop,
     type ChatSize,
   } from './chat.svelte'
+  import { forget, recall, recalled } from './history.svelte'
   import { IMAGE_TYPES, imageUrl, MAX_IMAGE_BYTES, MAX_IMAGES, type ChatMessage } from './api'
   import { renderMarkdown, renderMarkdownOnce } from './markdown'
   import SlashMenu from './SlashMenu.svelte'
@@ -63,6 +64,11 @@
   let text = $state('')
   let log = $state<HTMLElement>()
   let menu = $state<SlashMenu>()
+
+  // An emptied input, which is also what sending leaves, ends a walk through the history.
+  $effect(() => {
+    if (text === '') forget()
+  })
 
   // Also called when an image has loaded, which is when its height is known.
   const scrollDown = () => log?.scrollTo({ top: log.scrollHeight })
@@ -147,6 +153,7 @@
 
   function onkeydown(event: KeyboardEvent) {
     if (menu?.onkeydown(event)) return
+    text = recall(event, text)
     // Enter sends; Shift+Enter starts a new line.
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault()
@@ -323,7 +330,7 @@
     </div>
 
     <form onsubmit={(event) => (event.preventDefault(), submit())}>
-      <SlashMenu bind:this={menu} bind:text />
+      <SlashMenu bind:this={menu} bind:text quiet={recalled(text)} />
       {#if attached.length > 0}
         <div class="attached">
           {#each attached as url, index}
