@@ -45,6 +45,13 @@ impl Events {
         let _ = self.sender.send(Signal::ChatDelta(scope, text));
     }
 
+    /// Says how many signals were sent since it was last asked.
+    #[cfg(test)]
+    pub fn counter(&self) -> impl FnMut() -> usize {
+        let mut receiver = self.sender.subscribe();
+        move || std::iter::from_fn(|| receiver.try_recv().ok()).count()
+    }
+
     /// Ends every open stream, so that the server can shut down.
     pub fn close(&self) {
         let _ = self.sender.send(Signal::Closing);

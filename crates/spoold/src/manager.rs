@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use base64::prelude::{BASE64_STANDARD, Engine as _};
+use chrono::Utc;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use spool_api::chat::{
@@ -25,10 +26,15 @@ use spool_core::tasks::{Task, TaskService};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command as Process};
 use tokio::sync::{mpsc, oneshot};
+use tokio::time::Instant;
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
 use crate::events::Events;
+
+mod subagents;
+
+use subagents::{Change, Subagents, TaskLine};
 
 const PROMPT: &str = include_str!("manager_prompt.md");
 const ROOT_PROMPT: &str = include_str!("manager_prompt_root.md");
@@ -45,6 +51,8 @@ const OUTPUT_LENGTH: usize = 20_000;
 const DESCRIPTION_LENGTH: usize = 200;
 // Claude Code answers a request within a second or two of starting.
 const ANSWER_TIME: Duration = Duration::from_secs(20);
+// A subagent at work writes several lines a second; clients hear of them this often.
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(500);
 // Commands of Claude Code that are not offered: `clear` (and its other names) would start
 // a conversation spoold knows nothing of, so the chat offers its own; the rest are the
 // ones Claude Code 2.1 says only work in a terminal.
@@ -200,7 +208,7 @@ impl Managers {
                 let state = lock(&manager.state);
                 ManagerStatus {
                     task_id: scope.task_id().map(|id| id.0),
-                    busy: state.busy,
+                    busy: state.busy || state.subagents.any_running(),
                     asking: state.approval.is_some(),
                 }
             })
@@ -301,6 +309,7 @@ struct State {
     offer: Option<Offer>,
     /// The commands Claude Code says only work in a terminal.
     terminal_only: Vec<String>,
+    subagents: Subagents,
 }
 
 #[derive(Clone)]
@@ -356,6 +365,7 @@ impl Manager {
             reports,
             waiting: VecDeque::new(),
             reporting: false,
+            progress_due: None,
             pending: HashMap::new(),
             waking: Vec::new(),
             chosen_model: chosen,
@@ -401,6 +411,7 @@ impl Manager {
             context: state
                 .context
                 .map(|ContextUsage { tokens, window }| ContextView { tokens, window }),
+            subagents: state.subagents.views(Utc::now()),
         })
     }
 
@@ -512,6 +523,9 @@ struct Worker {
     /// Whether the turn being worked on was asked for by the root manager, which is
     /// then told how it ended.
     reporting: bool,
+    /// When clients are next told what the subagents did, if they did anything since
+    /// the last time.
+    progress_due: Option<Instant>,
     /// The requests Claude Code has yet to answer, by request id.
     pending: HashMap<String, Pending>,
     /// Who waits to hear that Claude Code has said what it offers.
@@ -551,6 +565,7 @@ impl Worker {
                     Ok(Some(line)) => self.read(&line).await,
                     Ok(None) | Err(_) => self.stopped(),
                 },
+                () = due(self.progress_due) => self.changed(),
             }
             while !lock(&self.state).busy
                 && let Some((body, from)) = self.waiting.pop_front()
@@ -584,6 +599,7 @@ impl Worker {
             let mut state = lock(&self.state);
             state.busy = true;
             state.error = None;
+            state.subagents.forget_ended();
         }
         self.changed();
 
@@ -838,10 +854,12 @@ impl Worker {
         self.changed();
     }
 
-    /// Lets go of Claude Code, which ends its process, and of what it was asked.
+    /// Lets go of Claude Code, which ends its process and with it its subagents, and of
+    /// what it was asked.
     fn end(&mut self) {
         self.claude = None;
         self.replied = false;
+        lock(&self.state).subagents.stop_all(Utc::now());
         self.pending.clear();
         self.waking.clear();
     }
@@ -866,8 +884,22 @@ impl Worker {
         self.changed();
     }
 
-    fn changed(&self) {
+    fn changed(&mut self) {
+        self.progress_due = None;
         self.events.chat_changed(self.scope);
+    }
+
+    /// Tells clients what the subagents did: at once when one started or ended, else
+    /// together with whatever else they do in the next moment.
+    fn subagents_changed(&mut self, change: Change) {
+        match change {
+            Change::None => {}
+            Change::Progress => {
+                self.progress_due
+                    .get_or_insert_with(|| Instant::now() + PROGRESS_INTERVAL);
+            }
+            Change::Status => self.changed(),
+        }
     }
 
     /// Handles one line of Claude Code's output.
@@ -894,7 +926,12 @@ impl Worker {
                 model,
                 commands,
                 terminal_slash_commands,
+                task,
             } => {
+                if let Some(task) = task {
+                    let change = lock(&self.state).subagents.task_line(task, Utc::now());
+                    self.subagents_changed(change);
+                }
                 {
                     let mut state = lock(&self.state);
                     if let Some(names) = terminal_slash_commands {
@@ -909,14 +946,27 @@ impl Worker {
                 }
             }
             Output::ControlResponse { response } => self.answered(response).await,
+            // What a subagent writes is not part of the manager's conversation.
             Output::Assistant {
                 message,
-                parent_tool_use_id,
+                parent_tool_use_id: Some(parent),
             } => {
-                // A subagent's messages name the subagent's model, not the manager's.
-                if parent_tool_use_id.is_none()
-                    && let Some(model) = message.model.filter(|model| !model.starts_with('<'))
-                {
+                let change = lock(&self.state).subagents.said(&parent, message.content);
+                self.subagents_changed(change);
+            }
+            Output::User {
+                message,
+                parent_tool_use_id: Some(parent),
+            } => {
+                let results = tool_results(&message.content);
+                let change = lock(&self.state).subagents.returned(&parent, results);
+                self.subagents_changed(change);
+            }
+            Output::Assistant {
+                message,
+                parent_tool_use_id: None,
+            } => {
+                if let Some(model) = message.model.filter(|model| !model.starts_with('<')) {
                     self.runs_on(model).await;
                     self.replied = true;
                     // One question at a time is enough: the turn's end asks again.
@@ -938,7 +988,10 @@ impl Worker {
                 }
                 self.changed();
             }
-            Output::User { message } => {
+            Output::User {
+                message,
+                parent_tool_use_id: None,
+            } => {
                 let results = tool_results(&message.content);
                 if results.is_empty() {
                     return;
@@ -977,6 +1030,11 @@ impl Worker {
                     state.approval = None;
                     // A turn the user stopped ends as an error, which it is not to them.
                     let stopped = std::mem::take(&mut state.stopping);
+                    // Claude Code stops them with the turn and says so; this is for one
+                    // that would not.
+                    if stopped {
+                        state.subagents.stop_all(Utc::now());
+                    }
                     // Either way Claude Code has the conversation on file by now.
                     if (!is_error || stopped)
                         && let Some(session) = &mut state.session
@@ -1011,6 +1069,8 @@ impl Worker {
         self.end();
         if lock(&self.state).busy {
             self.fail("The manager stopped unexpectedly. spoold's log may say why.".into());
+        } else {
+            self.changed();
         }
     }
 
@@ -1173,6 +1233,14 @@ impl Worker {
 async fn next_line(claude: &mut Option<Claude>) -> io::Result<Option<String>> {
     match claude {
         Some(claude) => claude.output.next_line().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Completes at `time`, or never if there is none.
+async fn due(time: Option<Instant>) {
+    match time {
+        Some(time) => tokio::time::sleep_until(time).await,
         None => std::future::pending().await,
     }
 }
@@ -1398,6 +1466,9 @@ enum Output {
         model: Option<String>,
         commands: Option<Vec<SlashCommand>>,
         terminal_slash_commands: Option<Vec<String>>,
+        // Absent on a line without a subtype.
+        #[serde(flatten)]
+        task: Option<TaskLine>,
     },
     // The answer to a request of spoold's.
     ControlResponse {
@@ -1409,6 +1480,7 @@ enum Output {
     },
     User {
         message: UserMessage,
+        parent_tool_use_id: Option<String>,
     },
     ControlRequest {
         request_id: String,
@@ -1533,6 +1605,7 @@ enum ControlRequest {
 mod tests {
     use std::time::Duration;
 
+    use spool_api::chat::SubagentStatus;
     use spool_core::settings::Settings;
     use spool_core::tasks::NewTask;
 
@@ -1925,6 +1998,200 @@ mod tests {
         manager.say("hello".into()).await.unwrap();
         let view = eventually(&manager, |view| view.error.is_some()).await;
         assert!(view.error.unwrap().contains("not installed"));
+    }
+
+    fn subagents(view: &ChatView) -> Vec<(&str, SubagentStatus)> {
+        view.subagents
+            .iter()
+            .map(|subagent| (subagent.description.as_str(), subagent.status))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn subagents_are_listed_apart_from_the_conversation() {
+        let manager = manager_running(FAKE_CLAUDE).await;
+
+        manager.say("start two subagents".into()).await.unwrap();
+        let view = eventually(&manager, |view| !view.busy && view.messages.len() == 4).await;
+
+        // What the subagents did is not the manager's doing.
+        assert_eq!(
+            transcript(&view)[1..],
+            [
+                (
+                    ApiRole::Tool,
+                    r#"Agent {"description":"Run echo hi","prompt":"Do it.","run_in_background":false,"subagent_type":"general-purpose"}"#
+                ),
+                (
+                    ApiRole::Tool,
+                    r#"Agent {"description":"Run false","prompt":"Do it.","run_in_background":false,"subagent_type":"general-purpose"}"#
+                ),
+                (ApiRole::Manager, "Both are back."),
+            ]
+        );
+        let call = view.messages[2].tool.as_ref().unwrap();
+        assert_eq!(call.output.as_deref(), Some("The subagent failed."));
+        assert!(call.failed);
+        assert_eq!(view.model.as_deref(), Some("claude-test-1"));
+
+        assert_eq!(
+            subagents(&view),
+            [
+                ("Run echo hi", SubagentStatus::Finished),
+                ("Run false", SubagentStatus::Failed),
+            ]
+        );
+        let [first, second] = &view.subagents[..] else {
+            panic!("two subagents");
+        };
+        assert_eq!((first.tokens, first.tool_uses), (Some(21289), 1));
+        assert!(
+            first
+                .ended_at
+                .is_some_and(|ended| ended >= first.started_at)
+        );
+        assert_eq!(first.last_message.as_deref(), Some("It printed hi."));
+        assert_eq!(first.steps.len(), 1);
+        assert_eq!(first.steps[0].summary, "echo hi");
+        assert_eq!(first.steps[0].tool.output.as_deref(), Some("hi"));
+        assert!(second.steps[0].tool.failed);
+
+        // The next message clears those that ended.
+        manager.say("hello".into()).await.unwrap();
+        let view = eventually(&manager, |view| !view.busy && view.messages.len() == 7).await;
+        assert!(view.subagents.is_empty());
+    }
+
+    async fn busy(rig: &Rig) -> bool {
+        rig.managers.statuses().await[0].busy
+    }
+
+    #[tokio::test]
+    async fn a_background_subagent_outlives_the_turn_that_started_it() {
+        let rig = managers_running(FAKE_CLAUDE).await;
+        let manager = rig.managers.get(Scope::Root).await.unwrap();
+
+        let asked = manager.say("watch the build in the background".into());
+        asked.await.unwrap();
+        let view = eventually(&manager, |view| {
+            !view.busy
+                && view
+                    .subagents
+                    .iter()
+                    .any(|subagent| subagent.tokens.is_some())
+        })
+        .await;
+
+        assert_eq!(
+            subagents(&view),
+            [("Watch the build", SubagentStatus::Running)]
+        );
+        assert_eq!(view.subagents[0].tokens, Some(17888));
+        assert_eq!(view.subagents[0].ended_at, None);
+        assert_eq!(
+            view.messages[1].tool.as_ref().unwrap().output.as_deref(),
+            Some("Async agent launched successfully.")
+        );
+        // The markers count it as work going on, though the manager can be spoken to.
+        assert!(busy(&rig).await);
+
+        manager.say("is it done?".into()).await.unwrap();
+        let view = eventually(&manager, |view| !view.busy && view.messages.len() == 5).await;
+        assert_eq!(
+            subagents(&view),
+            [("Watch the build", SubagentStatus::Finished)]
+        );
+        assert_eq!(
+            view.subagents[0].steps[0].tool.output.as_deref(),
+            Some("built")
+        );
+        assert!(!busy(&rig).await);
+    }
+
+    #[tokio::test]
+    async fn stopping_the_manager_stops_its_subagents() {
+        let manager = manager_running(FAKE_CLAUDE).await;
+        manager.say("start a long subagent".into()).await.unwrap();
+        let view = eventually(&manager, |view| {
+            view.subagents
+                .iter()
+                .any(|subagent| !subagent.steps.is_empty())
+        })
+        .await;
+        assert!(view.busy);
+        assert_eq!(
+            subagents(&view),
+            [
+                ("Run for a long time", SubagentStatus::Running),
+                ("Run in the background", SubagentStatus::Running),
+            ]
+        );
+
+        manager.stop().await.unwrap();
+        let view = eventually(&manager, |view| !view.busy).await;
+
+        assert_eq!(
+            subagents(&view),
+            [
+                ("Run for a long time", SubagentStatus::Stopped),
+                ("Run in the background", SubagentStatus::Stopped),
+            ]
+        );
+        assert_eq!(view.subagents[0].tokens, Some(20005));
+        assert_eq!(view.subagents[1].tokens, None);
+    }
+
+    #[tokio::test]
+    async fn subagents_end_with_their_claude_code() {
+        let running = |view: &ChatView| {
+            !view.busy && subagents(view) == [("Watch the build", SubagentStatus::Running)]
+        };
+        let manager = manager_running(FAKE_CLAUDE).await;
+        let ask = || manager.say("watch the build in the background".into());
+
+        ask().await.unwrap();
+        eventually(&manager, running).await;
+        manager.say("please crash".into()).await.unwrap();
+        let view = eventually(&manager, |view| view.error.is_some()).await;
+        assert_eq!(
+            subagents(&view),
+            [("Watch the build", SubagentStatus::Stopped)]
+        );
+
+        manager.new_conversation().await;
+        let view = eventually(&manager, |view| view.messages.is_empty()).await;
+        assert!(view.subagents.is_empty());
+
+        // A restarted spoold knows of none, whatever was running before.
+        ask().await.unwrap();
+        eventually(&manager, running).await;
+        let view = restarted(&manager).await.view().await.unwrap();
+        assert_eq!(view.messages.len(), 3);
+        assert!(view.subagents.is_empty());
+    }
+
+    #[tokio::test]
+    async fn what_subagents_do_is_announced_in_one_go() {
+        let rig = managers_running(FAKE_CLAUDE).await;
+        let manager = rig.managers.get(Scope::Root).await.unwrap();
+        // Claude Code is started first, so that only the turn is counted.
+        manager.commands().await.unwrap();
+        eventually(&manager, |view| view.model.is_some()).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let mut announced = rig.managers.events.counter();
+
+        manager.say("start a long subagent".into()).await.unwrap();
+        eventually(&manager, |view| {
+            view.subagents
+                .iter()
+                .any(|subagent| subagent.tokens.is_some())
+        })
+        .await;
+        tokio::time::sleep(PROGRESS_INTERVAL * 2).await;
+
+        // Six at once: the message, the two Agent calls, the two subagents starting and
+        // the background one's launch. Then one for the step and its count together.
+        assert_eq!(announced(), 7);
     }
 
     #[tokio::test]

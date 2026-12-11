@@ -11,6 +11,49 @@ field() {
     echo "${rest%%\"*}"
 }
 
+# The lines about a subagent, shaped like those of Claude Code 2.1.337. A subagent is the
+# task $1, started by the manager's Agent tool call $2.
+running=
+
+# $3: its description; $4: whether it runs in the background.
+agent_started() {
+    echo '{"type":"assistant","message":{"model":"'"$model"'","content":[{"type":"tool_use","id":"'"$2"'","name":"Agent","input":{"description":"'"$3"'","prompt":"Do it.","subagent_type":"general-purpose","run_in_background":'"$4"'}}]},"parent_tool_use_id":null,"session_id":"x"}'
+    echo '{"type":"system","subtype":"task_started","task_id":"'"$1"'","run_id":"r-'"$1"'","tool_use_id":"'"$2"'","description":"'"$3"'","subagent_type":"general-purpose","is_backgrounded":'"$4"',"spawn_depth":1,"task_type":"local_agent","prompt":"Do it.","uuid":"u","session_id":"x"}'
+    if [ "$4" = true ]; then
+        echo '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"'"$2"'","type":"tool_result","content":[{"type":"text","text":"Async agent launched successfully."}]}]},"parent_tool_use_id":null,"session_id":"x","tool_use_result":{"isAsync":true,"status":"async_launched","agentId":"'"$1"'","description":"'"$3"'"}}'
+    else
+        echo '{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Do it."}]},"parent_tool_use_id":"'"$2"'","agent_id":"'"$1"'","session_id":"x","subagent_type":"general-purpose","task_description":"'"$3"'"}'
+    fi
+    running="$running $1:$2"
+}
+
+# The subagent runs the command $4 as its tool call $3; $5 is its token count by then.
+agent_ran() {
+    echo '{"type":"assistant","message":{"model":"claude-subagent-1","content":[{"type":"tool_use","id":"'"$3"'","name":"Bash","input":{"command":"'"$4"'","description":"Run it"}}],"usage":{"input_tokens":2,"cache_creation_input_tokens":17856,"cache_read_input_tokens":0,"output_tokens":17}},"parent_tool_use_id":"'"$2"'","session_id":"x"}'
+    echo '{"type":"system","subtype":"task_progress","task_id":"'"$1"'","run_id":"r-'"$1"'","tool_use_id":"'"$2"'","description":"Running Run it","subagent_type":"general-purpose","usage":{"total_tokens":'"$5"',"tool_uses":1,"duration_ms":1387},"last_tool_name":"Bash","uuid":"u","session_id":"x"}'
+}
+
+# Its tool call $3 returned $4; $5 says whether that is an error.
+agent_got() {
+    echo '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"'"$3"'","type":"tool_result","content":"'"$4"'","is_error":'"$5"'}]},"parent_tool_use_id":"'"$2"'","agent_id":"'"$1"'","session_id":"x"}'
+}
+
+# The subagent ends as $3 (completed, failed or stopped); $4 is its final token count,
+# which a stopped one comes without.
+agent_ended() {
+    usage=
+    [ -n "$4" ] && usage=',"usage":{"total_tokens":'"$4"',"tool_uses":1,"duration_ms":3611}'
+    echo '{"type":"system","subtype":"task_updated","task_id":"'"$1"'","run_id":"r-'"$1"'","patch":{"status":"'"$3"'","end_time":1797001309512},"uuid":"u","session_id":"x"}'
+    echo '{"type":"system","subtype":"task_notification","task_id":"'"$1"'","run_id":"r-'"$1"'","tool_use_id":"'"$2"'","status":"'"$3"'","output_file":"","summary":"Its report."'"$usage"',"uuid":"u","session_id":"x"}'
+    running=$(echo "$running" | sed "s/ $1:$2//")
+}
+
+# What the manager's Agent tool call $1 returned ($2) once its subagent ended; $3 says
+# whether that is an error.
+agent_returned() {
+    echo '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"'"$1"'","type":"tool_result","content":[{"type":"text","text":"'"$2"'"}],"is_error":'"$3"'}]},"parent_tool_use_id":null,"session_id":"x"}'
+}
+
 while IFS= read -r line; do
     case "$line" in
     *'"type":"user"'*) context=$((context + 1500)) ;;
@@ -20,6 +63,10 @@ while IFS= read -r line; do
         echo '{"type":"control_response","response":{"subtype":"success","request_id":"'"$(field "$line" request_id)"'","response":{"categories":[{"id":"messages","name":"Messages","tokens":'"$context"',"color":"purple","kind":"used"}],"totalTokens":'"$context"',"maxTokens":400000,"rawMaxTokens":400000,"autocompactSource":"experiment","autoWindow":400000,"percentage":1,"gridRows":[],"model":"'"$model"'","autoCompactThreshold":367000,"isAutoCompactEnabled":true,"apiUsage":{"input_tokens":2,"output_tokens":7,"cache_creation_input_tokens":128,"cache_read_input_tokens":'"$context"'}}}}'
         ;;
     *'"subtype":"interrupt"'*)
+        # Claude Code stops every subagent with the turn, those in the background too.
+        for pair in $running; do
+            agent_ended "${pair%%:*}" "${pair#*:}" stopped
+        done
         echo '{"type":"result","subtype":"error_during_execution","is_error":true}'
         ;;
     *'"subtype":"initialize"'*)
@@ -67,6 +114,40 @@ while IFS= read -r line; do
         echo '{"type":"assistant","message":{"model":"<synthetic>","content":[]}}'
         echo '{"type":"assistant","parent_tool_use_id":null,"message":{"model":"claude-test-2","content":[{"type":"text","text":"Switched."}]}}'
         echo '{"type":"result","subtype":"success","is_error":false,"result":"Switched."}'
+        ;;
+    *'two subagents'*)
+        agent_started a1 toolu_1 'Run echo hi' false
+        agent_started a2 toolu_2 'Run false' false
+        agent_ran a1 toolu_1 s1 'echo hi' 17863
+        agent_ran a2 toolu_2 s2 'false' 17868
+        agent_got a1 toolu_1 s1 hi false
+        agent_got a2 toolu_2 s2 'Exit code 1' true
+        echo '{"type":"assistant","message":{"model":"claude-subagent-1","content":[{"type":"thinking","thinking":""},{"type":"text","text":"It printed hi."}]},"parent_tool_use_id":"toolu_1","session_id":"x"}'
+        agent_ended a1 toolu_1 completed 21289
+        agent_returned toolu_1 'It printed hi.' false
+        agent_ended a2 toolu_2 failed 21338
+        agent_returned toolu_2 'The subagent failed.' true
+        echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Both are back."}]},"parent_tool_use_id":null}'
+        echo '{"type":"result","subtype":"success","is_error":false,"result":"Both are back."}'
+        ;;
+    *'in the background'*)
+        agent_started b1 toolu_3 'Watch the build' true
+        agent_ran b1 toolu_3 s3 'make' 17888
+        echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Started."}]},"parent_tool_use_id":null}'
+        echo '{"type":"result","subtype":"success","is_error":false,"result":"Started."}'
+        ;;
+    *'is it done'*)
+        # Claude Code starts a turn of its own when a background subagent ends; here the
+        # end comes with a turn of the user's.
+        agent_got b1 toolu_3 s3 built false
+        agent_ended b1 toolu_3 completed 21192
+        echo '{"type":"assistant","message":{"content":[{"type":"text","text":"It is."}]},"parent_tool_use_id":null}'
+        echo '{"type":"result","subtype":"success","is_error":false,"result":"It is."}'
+        ;;
+    *'a long subagent'*)
+        agent_started c1 toolu_4 'Run for a long time' false
+        agent_started c2 toolu_5 'Run in the background' true
+        agent_ran c1 toolu_4 s4 'make test' 20005
         ;;
     *where*)
         echo '{"type":"assistant","message":{"content":[{"type":"text","text":"In '"$PWD"'"}]}}'

@@ -101,6 +101,8 @@ export interface ChatView {
   // How full the conversation's context is; null until Claude Code has counted it, which
   // it does once the manager has replied.
   context: ContextUsage | null
+  // The manager's subagents that are running or ended a short while ago, oldest first.
+  subagents: Subagent[]
 }
 
 // In tokens, as Claude Code last counted them.
@@ -108,6 +110,34 @@ export interface ContextUsage {
   tokens: number
   // The size of the window the conversation has to fit in.
   window: number
+}
+
+// A subagent the manager started. It is not part of the conversation.
+export interface Subagent {
+  id: string
+  // What it is for, in the manager's words.
+  description: string
+  status: 'running' | 'finished' | 'failed' | 'stopped'
+  started_at: string
+  // Null while it runs.
+  ended_at: string | null
+  // Claude Code's count for it: the size of its latest request to the model (all it has
+  // read and written so far) plus the reply, not a sum over its requests. Null until its
+  // first reply.
+  tokens: number | null
+  tool_uses: number
+  // Its latest tool calls, oldest first.
+  steps: Step[]
+  // The last thing it wrote besides using tools, if anything.
+  last_message: string | null
+}
+
+// One tool call of a subagent.
+export interface Step {
+  id: string
+  tool: ToolCall
+  // What it does, in one line.
+  summary: string
 }
 
 // A slash command of a manager's Claude Code.
@@ -138,6 +168,7 @@ export interface CommandsView {
 export interface ManagerStatus {
   // The task whose manager it is; null for the root manager.
   task_id: number | null
+  // Whether it is working on a reply or has a subagent running.
   busy: boolean
   // Whether it is waiting for the user to approve something.
   asking: boolean

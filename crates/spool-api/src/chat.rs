@@ -89,6 +89,10 @@ pub struct ChatView {
     /// How full the conversation's context is; `null` until Claude Code has counted it,
     /// which it does once the manager has replied.
     pub context: Option<ContextView>,
+    /// The subagents of the manager's Claude Code, oldest first: those running, and those
+    /// that ended in the last minutes and since the last message to the manager. They
+    /// are not part of the conversation and are not kept across a restart of spoold.
+    pub subagents: Vec<SubagentView>,
 }
 
 /// The size of a conversation's context, in tokens, as Claude Code last counted it.
@@ -99,6 +103,49 @@ pub struct ContextView {
     /// The size of the window it has to fit in. Claude Code summarises a conversation
     /// shortly before it is full.
     pub window: i64,
+}
+
+/// A subagent the manager started with Claude Code's `Agent` tool.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubagentView {
+    /// Claude Code's id for it.
+    pub id: String,
+    /// What it is for, as the manager put it when starting it.
+    pub description: String,
+    pub status: SubagentStatus,
+    pub started_at: DateTime<Utc>,
+    /// Absent while it runs.
+    pub ended_at: Option<DateTime<Utc>>,
+    /// Claude Code's count for the subagent: the size of its latest request to the model
+    /// (everything it has read and written so far, cached or not) plus the reply. Not a
+    /// sum over its requests. Absent until its first reply, and when it is stopped before.
+    pub tokens: Option<u64>,
+    /// How many tools it has used.
+    pub tool_uses: u64,
+    /// Its latest tool calls, oldest first.
+    pub steps: Vec<StepView>,
+    /// The last thing it wrote, when it wrote anything besides using tools.
+    pub last_message: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubagentStatus {
+    Running,
+    Finished,
+    Failed,
+    /// Interrupted with its manager, or gone with the Claude Code process.
+    Stopped,
+}
+
+/// One tool call of a subagent.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StepView {
+    /// Claude Code's id for the call.
+    pub id: String,
+    pub tool: ToolCall,
+    /// What it does, in one line.
+    pub summary: String,
 }
 
 /// What a manager's Claude Code offers in the chat, as Claude Code itself reports it.
@@ -147,6 +194,7 @@ pub struct SetModel {
 pub struct ManagerStatus {
     /// The task whose manager it is; `null` for the root manager.
     pub task_id: Option<i64>,
+    /// Whether it is working on a reply or has a subagent running.
     pub busy: bool,
     /// Whether it is waiting for the user to approve something.
     pub asking: bool,

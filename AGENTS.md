@@ -146,7 +146,36 @@ root manager for the whole board and one manager per task; a chat's scope is
   lines carrying the same `request_id`; the worker keeps what it is waiting for in
   `pending`, and a route that needs the answer waits on a `oneshot` channel.
 - `GET /chat/status` lists what each started manager is doing (busy, asking),
-  for the markers in the app.
+  for the markers in the app. There, busy also covers a manager whose turn is over but
+  which has a subagent running; `busy` in `GET /chat` is the turn alone, so the user can
+  still write to it.
+- Subagents (`spoold/src/manager/subagents.rs`, `Subagents.svelte`): each one the manager
+  starts with Claude Code's `Agent` tool is a box above the chat input, with its
+  description, running time, token count and, when opened, its latest steps. They live
+  in the manager's in-memory state and come with `GET /chat` (`subagents`); nothing of
+  them is stored, so a restart of spoold, a crash of Claude Code or Clear leaves none
+  running. What Claude Code (2.1.337) writes, which is all spoold relies on:
+  - `system` lines with a `subtype`: `task_started` (`task_id`, `tool_use_id` of the
+    `Agent` call, `description`, `task_type`: `local_agent` for a subagent, `local_bash`
+    for a background shell command, which is ignored), `task_progress` at each tool use
+    (`usage.total_tokens`, `usage.tool_uses`) and `task_notification` at the end
+    (`status`: `completed`, `failed` or `stopped`; `usage` unless stopped).
+  - The subagent's own `assistant` and `user` lines, with `parent_tool_use_id` set to the
+    `Agent` call's id. They feed the box (the last five tool calls, their results, the
+    last text) and are kept out of the conversation. Its token stream is not passed on.
+    A subagent reports through a `SubagentHandback` tool call, shown as its last message.
+  - A foreground subagent's end is also the `Agent` call's tool result. A background one
+    (`run_in_background`, which Claude Code may choose by itself) returns "Async agent
+    launched" at once and outlives the turn; when it ends, Claude Code starts a turn of
+    its own for the manager to react. So only `task_notification` says a subagent ended.
+  - An interrupt (`POST /chat/stop`) stops every subagent, background ones too, each with
+    a `task_notification` of `stopped`.
+  - The token count is Claude Code's `total_tokens`: the size of the subagent's latest
+    request (its whole context, cached or not) plus the reply, not a sum over requests.
+  A step or a count is announced at most every half second (`PROGRESS_INTERVAL`), a start
+  or an end at once. The app counts running times itself, from `started_at`. An ended
+  box leaves 20 seconds after the end unless it is open, and at the next message to the
+  manager; spoold forgets it after five minutes.
 - A working manager emits events many times a second, so the app keeps its reloads cheap:
   they are coalesced (`coalesce.ts`), messages already shown keep their objects and their
   rendered markdown, the draft is redrawn at most every 100 ms, and a board reload that
