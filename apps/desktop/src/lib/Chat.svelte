@@ -85,6 +85,19 @@
   // The images that go with the next message, as data URLs, and why one was turned away.
   let attached = $state<string[]>([])
   let refusal = $state('')
+  let input = $state<HTMLTextAreaElement>()
+  let picker = $state<HTMLInputElement>()
+  // Whether files are being dragged over the chat.
+  let dropping = $state(false)
+  const sendable = $derived(text.trim() !== '' || attached.length > 0)
+
+  // The input is as tall as its text, up to the limit in its style.
+  $effect(() => {
+    text
+    if (!input) return
+    input.style.height = 'auto'
+    input.style.height = `${input.scrollHeight}px`
+  })
 
   function dataUrl(file: File): Promise<string> {
     return new Promise((resolve, reject) => {
@@ -124,13 +137,34 @@
 
   // Without this the browser refuses the drop.
   function ondragover(event: DragEvent) {
-    if (hasFiles(event)) event.preventDefault()
+    if (!hasFiles(event)) return
+    event.preventDefault()
+    dropping = true
+  }
+
+  // Moving between the chat's own elements also fires this; only leaving the chat counts.
+  function ondragleave(event: DragEvent) {
+    const section = event.currentTarget as Element
+    if (!section.contains(event.relatedTarget as Node | null)) dropping = false
   }
 
   function ondrop(event: DragEvent) {
     if (!hasFiles(event)) return
     event.preventDefault()
+    dropping = false
     attach([...event.dataTransfer!.files])
+  }
+
+  function pick() {
+    attach([...(picker?.files ?? [])])
+    // So that choosing the same file again is noticed.
+    if (picker) picker.value = ''
+  }
+
+  // Opens the slash menu on the models.
+  function chooseModel() {
+    text = '/model '
+    input?.focus()
   }
 
   function submit() {
@@ -199,7 +233,7 @@
   {/if}
 
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <section {ondragover} {ondrop}>
+  <section {ondragover} {ondragleave} {ondrop}>
     <header>
       <div class="who">
         <span class="name" title={task?.title}>
@@ -331,39 +365,89 @@
 
     <form onsubmit={(event) => (event.preventDefault(), submit())}>
       <SlashMenu bind:this={menu} bind:text quiet={recalled(text)} />
-      {#if attached.length > 0}
-        <div class="attached">
-          {#each attached as url, index}
-            <div class="thumb">
-              <img src={url} alt="Attached image {index + 1}" />
-              <button
-                type="button"
-                onclick={() => attached.splice(index, 1)}
-                title="Remove this image"
-                aria-label="Remove image {index + 1}"
-              >
-                ×
-              </button>
-            </div>
-          {/each}
+      <div class="composer" class:dropping>
+        {#if attached.length > 0}
+          <div class="attached">
+            {#each attached as url, index}
+              <div class="thumb">
+                <img src={url} alt="Attached image {index + 1}" />
+                <button
+                  type="button"
+                  onclick={() => attached.splice(index, 1)}
+                  title="Remove this image"
+                  aria-label="Remove image {index + 1}"
+                >
+                  ×
+                </button>
+              </div>
+            {/each}
+          </div>
+        {/if}
+        {#if refusal}
+          <div class="refusal" role="alert">{refusal}</div>
+        {/if}
+        <textarea
+          bind:this={input}
+          bind:value={text}
+          {onkeydown}
+          {onpaste}
+          rows="1"
+          placeholder={dropping
+            ? 'Drop the images here'
+            : chat.busy
+              ? 'The manager is working…'
+              : 'Message the manager…'}
+          aria-label="Message the manager"
+        ></textarea>
+        <div class="bar">
+          <button
+            type="button"
+            class="tool"
+            onclick={() => picker?.click()}
+            title="Attach images (or paste or drop them)"
+            aria-label="Attach images"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M21 11.5 12.5 20a5.5 5.5 0 0 1-7.8-7.8l8.5-8.5a3.7 3.7 0 0 1 5.2 5.2L10 17.3a1.8 1.8 0 0 1-2.6-2.6L15 7" />
+            </svg>
+          </button>
+          <input
+            bind:this={picker}
+            type="file"
+            accept={IMAGE_TYPES.join(',')}
+            multiple
+            hidden
+            onchange={pick}
+          />
+          {#if chat.model}
+            <button
+              type="button"
+              class="tool model-choice"
+              onclick={chooseModel}
+              disabled={chat.busy}
+              title="Change the model"
+            >
+              {chat.model}
+            </button>
+          {/if}
+          <span class="hint">Enter to send · Shift+Enter for a new line</span>
+          {#if chat.busy}
+            <button
+              type="button"
+              class="send stop"
+              onclick={stop}
+              title="Interrupt the manager"
+              aria-label="Interrupt the manager"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2" /></svg>
+            </button>
+          {:else}
+            <button class="send" disabled={!sendable} title="Send" aria-label="Send">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5.5 11.5 12 5l6.5 6.5" /></svg>
+            </button>
+          {/if}
         </div>
-      {/if}
-      {#if refusal}
-        <div class="refusal" role="alert">{refusal}</div>
-      {/if}
-      <textarea
-        bind:value={text}
-        {onkeydown}
-        {onpaste}
-        rows="3"
-        placeholder={chat.busy
-          ? 'The manager is working…'
-          : 'Message the manager… (paste or drop images)'}
-        aria-label="Message the manager"
-      ></textarea>
-      {#if chat.busy}
-        <button type="button" class="stop" onclick={stop} title="Interrupt the manager">Stop</button>
-      {/if}
+      </div>
     </form>
     {/if}
   </section>
@@ -742,19 +826,47 @@
 
   form {
     position: relative;
-    padding: 0.8rem 1rem 1rem;
-    border-top: 1px solid var(--border);
+    padding: 0.4rem 1rem 1rem;
+  }
+
+  /* The input and its controls, as one card that lights up when typed in. */
+  .composer {
+    display: flex;
+    flex-direction: column;
+    padding: 0.6rem 0.6rem 0.5rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    box-shadow: 0 6px 24px rgb(0 0 0 / 0.25);
+    transition:
+      border-color 0.2s,
+      box-shadow 0.2s,
+      background 0.2s;
+  }
+
+  .composer:focus-within {
+    border-color: color-mix(in oklab, var(--accent) 60%, var(--border));
+    box-shadow:
+      0 6px 24px rgb(0 0 0 / 0.25),
+      0 0 0 3px color-mix(in oklab, var(--accent) 16%, transparent);
+  }
+
+  .composer.dropping {
+    background: color-mix(in oklab, var(--accent) 8%, var(--surface));
+    border-style: dashed;
+    border-color: var(--accent);
   }
 
   .attached {
     display: flex;
     flex-wrap: wrap;
     gap: 0.5rem;
-    margin-bottom: 0.6rem;
+    padding: 0.2rem 0.3rem 0.5rem;
   }
 
   .thumb {
     position: relative;
+    animation: arrive 0.2s ease-out;
   }
 
   .thumb img {
@@ -763,7 +875,7 @@
     height: 64px;
     object-fit: cover;
     border: 1px solid var(--border);
-    border-radius: 8px;
+    border-radius: 10px;
   }
 
   .thumb button {
@@ -779,39 +891,143 @@
   }
 
   .refusal {
-    margin-bottom: 0.6rem;
+    padding: 0 0.4rem 0.4rem;
     font-size: 12px;
     color: var(--danger);
   }
 
   textarea {
     box-sizing: border-box;
-    width: 100%;
-    padding: 0.55rem 0.7rem;
+    max-height: 33vh;
+    padding: 0.3rem 0.4rem;
     font: inherit;
     color: inherit;
-    background: var(--bg);
-    border: 1px solid var(--border);
-    border-radius: 10px;
+    background: none;
+    border: none;
+    outline: none;
     resize: none;
-  }
-
-  .stop {
-    position: absolute;
-    right: 1.6rem;
-    bottom: 1.7rem;
-    padding: 0.15rem 0.7rem;
-    font-size: 12px;
-    color: var(--danger);
-    border-color: var(--danger);
   }
 
   textarea::placeholder {
     color: var(--muted);
   }
 
-  textarea:focus {
-    outline: none;
-    border-color: var(--accent);
+  .bar {
+    display: flex;
+    align-items: center;
+    gap: 0.3rem;
+    margin-top: 0.3rem;
+  }
+
+  .bar svg {
+    display: block;
+    width: 16px;
+    height: 16px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .tool {
+    padding: 0.3rem;
+    color: var(--muted);
+    background: none;
+    border-color: transparent;
+    border-radius: 8px;
+  }
+
+  .tool:hover:not(:disabled) {
+    color: var(--text);
+    background: var(--raised);
+    border-color: transparent;
+  }
+
+  .model-choice {
+    padding: 0.15rem 0.5rem;
+    font-size: 12px;
+  }
+
+  .hint {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    font-size: 11px;
+    text-align: right;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--muted);
+    opacity: 0;
+    transition: opacity 0.2s;
+  }
+
+  .composer:focus-within .hint {
+    opacity: 0.8;
+  }
+
+  .send {
+    flex-shrink: 0;
+    width: 30px;
+    height: 30px;
+    margin-left: 0.3rem;
+    padding: 0;
+    display: grid;
+    place-items: center;
+    color: var(--bg);
+    background: var(--text);
+    border: none;
+    border-radius: 50%;
+    transition:
+      transform 0.15s,
+      opacity 0.2s,
+      background 0.2s;
+  }
+
+  .send:hover:not(:disabled) {
+    transform: scale(1.08);
+  }
+
+  .send:active:not(:disabled) {
+    transform: scale(0.94);
+  }
+
+  .send:disabled {
+    opacity: 0.3;
+    cursor: default;
+  }
+
+  .send.stop {
+    background: var(--danger);
+    animation: arrive 0.2s ease-out;
+  }
+
+  .send.stop svg {
+    fill: currentColor;
+    stroke: none;
+  }
+
+  /* What is new in the conversation eases in. */
+  .message,
+  .steps,
+  .approval {
+    animation: arrive 0.25s ease-out;
+  }
+
+  @keyframes arrive {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .message,
+    .steps,
+    .approval,
+    .thumb,
+    .send.stop {
+      animation: none;
+    }
   }
 </style>

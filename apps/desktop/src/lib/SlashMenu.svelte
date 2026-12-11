@@ -182,7 +182,7 @@
   .menu {
     position: absolute;
     right: 1rem;
-    bottom: calc(100% - 0.5rem);
+    bottom: calc(100% - 0.2rem);
     left: 1rem;
     z-index: 10;
     display: flex;
