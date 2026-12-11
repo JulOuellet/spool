@@ -112,6 +112,10 @@ pub struct SubagentView {
     pub id: String,
     /// What it is for, as the manager put it when starting it.
     pub description: String,
+    /// The item of the manager's task it works on, when that is known: named at the
+    /// start of the description (`#12 ...`) or by a `spool start`, `done` or `block` it
+    /// ran, which counts for more.
+    pub item_id: Option<i64>,
     pub status: SubagentStatus,
     pub started_at: DateTime<Utc>,
     /// Absent while it runs.
@@ -190,7 +194,7 @@ pub struct SetModel {
 
 /// What a manager is doing right now. Managers that have not been spoken to since spoold
 /// started are idle and not listed.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ManagerStatus {
     /// The task whose manager it is; `null` for the root manager.
     pub task_id: Option<i64>,
@@ -198,6 +202,8 @@ pub struct ManagerStatus {
     pub busy: bool,
     /// Whether it is waiting for the user to approve something.
     pub asking: bool,
+    /// The items its running subagents work on, as far as that is known.
+    pub items: Vec<i64>,
 }
 
 /// Payload of the `chat_changed` event: whose conversation changed.

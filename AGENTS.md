@@ -172,6 +172,21 @@ root manager for the whole board and one manager per task; a chat's scope is
     a `task_notification` of `stopped`.
   - The token count is Claude Code's `total_tokens`: the size of the subagent's latest
     request (its whole context, cached or not) plus the reply, not a sum over requests.
+  - A task manager's subagent is linked to the board item it works on, when that can be
+    told (`item_id` on a subagent in `GET /chat`). Two things name the item: the
+    description, which the task manager's prompt asks to begin with the item's id
+    (`#12 Add the export endpoint`), and the first `spool start`, `spool done` or
+    `spool block <id>` among the subagent's Bash calls. What the subagent ran wins over
+    the description and is not replaced afterwards. `subagents.rs` only reads the ids;
+    the worker checks, through `ItemService`, that the item exists and belongs to the
+    manager's task before the link is recorded, so the root manager's subagents are
+    never linked. A command line is not parsed like a shell would: it is cut at `&&`,
+    `;`, `|`, brackets and new lines, quotes are dropped, and a piece counts when it
+    starts with `spool` (after variables, or inside `bash -c`); an id in a variable is
+    not recognised. The link is in memory with the subagent. The box shows the item
+    (a click moves the board to its card, through `ui.reveal`), and the item's card says
+    `working` while the subagent runs: `GET /chat/status` lists, per manager, the
+    `items` its running subagents work on.
   A step or a count is announced at most every half second (`PROGRESS_INTERVAL`), a start
   or an end at once. The app counts running times itself, from `started_at`. An ended
   box leaves 20 seconds after the end unless it is open, and at the next message to the

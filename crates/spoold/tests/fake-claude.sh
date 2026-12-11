@@ -149,6 +149,23 @@ while IFS= read -r line; do
         agent_started c2 toolu_5 'Run in the background' true
         agent_ran c1 toolu_4 s4 'make test' 20005
         ;;
+    *'work on the items'*)
+        # The first names its item in the description, the second with a command; the
+        # third names items that are not of the manager's task.
+        agent_started d1 toolu_6 '#1 Add the export endpoint' true
+        agent_started d2 toolu_7 'Fix the importer' true
+        agent_started d3 toolu_8 '#3 Not of this task' true
+        agent_ran d2 toolu_7 s5 'cd api && spool start 2' 18001
+        agent_ran d3 toolu_8 s6 'spool start 99' 18002
+        echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Started."}]},"parent_tool_use_id":null}'
+        echo '{"type":"result","subtype":"success","is_error":false,"result":"Started."}'
+        ;;
+    *'wrap up the items'*)
+        agent_ended d1 toolu_6 completed 21001
+        agent_ended d2 toolu_7 completed 21002
+        echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Two are done."}]},"parent_tool_use_id":null}'
+        echo '{"type":"result","subtype":"success","is_error":false,"result":"Two are done."}'
+        ;;
     *where*)
         echo '{"type":"assistant","message":{"content":[{"type":"text","text":"In '"$PWD"'"}]}}'
         echo '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
