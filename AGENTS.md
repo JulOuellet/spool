@@ -136,6 +136,10 @@ root manager for the whole board and one manager per task; a chat's scope is
   nothing is stored for it and a cleared chat starts with none. Rows are the drawn ones:
   the text is laid out again in a hidden element to know where it wrapped. A recalled
   prompt that is a command does not open the command list until it is edited.
+- Drafts: each chat has its own unsent input (`drafts.svelte.ts`): the text, kept in local
+  storage by chat, and the attached images, kept in memory only. Sending or emptying the
+  input drops that chat's draft; a message spoold did not take goes back to the chat it
+  was sent from; drafts of tasks no longer on the board are dropped when the board loads.
 - `/model` is not sent as a message: `POST /chat/model` sends a `set_model` request, and
   Claude Code's answer names the model now shown. It is refused while the manager is
   working. The choice holds for one Claude Code process, so the manager's worker keeps

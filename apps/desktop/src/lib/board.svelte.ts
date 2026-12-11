@@ -11,6 +11,7 @@ import {
   type TaskView,
 } from './api'
 import { appendDraft, chat, refreshChat } from './chat.svelte'
+import { keepDrafts } from './drafts.svelte'
 import { coalesced } from './coalesce'
 import { addDays, today } from './dates'
 
@@ -132,6 +133,7 @@ const refresh = coalesced(async () => {
       .map((item) => itemId(item.id))
       .filter((id) => board.items.some((item) => item.id === id))
     board.loaded = true
+    keepDrafts(tasks.map((task) => task.id))
     ui.layoutVersion++
   } catch {
     board.error = 'Cannot reach spoold. Is it running?'
