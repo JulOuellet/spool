@@ -281,11 +281,11 @@
     border-color: var(--task);
     background: color-mix(in oklab, var(--task) 18%, var(--raised));
     box-shadow: 0 0 0 2px color-mix(in oklab, var(--task) 45%, transparent);
-    animation: now 2s step-end infinite;
+    animation: now 2s var(--pulse) infinite;
   }
 
-  /* Two rings in turn, not a glow that grows: see the note on the chat's markers in
-     Chat.svelte. This card is on screen whenever the queue is not empty. */
+  /* See the note on the chat's markers in Chat.svelte. This card is on screen whenever
+     the queue is not empty. */
   @keyframes now {
     50% {
       box-shadow: 0 0 0 4px color-mix(in oklab, var(--task) 20%, transparent);

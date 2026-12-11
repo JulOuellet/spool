@@ -166,7 +166,7 @@
     color: var(--task);
     border: 1px solid color-mix(in oklab, var(--task) 50%, transparent);
     border-radius: 999px;
-    animation: working 1.4s step-end infinite;
+    animation: working 1.4s var(--pulse) infinite;
   }
 
   .manager.asking {
@@ -176,7 +176,7 @@
     animation: none;
   }
 
-  /* Two states of a colour, not a fade: see the note on the chat's markers in Chat.svelte. */
+  /* See the note on the chat's markers in Chat.svelte. */
   @keyframes working {
     50% {
       color: color-mix(in oklab, var(--task) 45%, transparent);

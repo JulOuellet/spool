@@ -22,6 +22,7 @@
         nodejs
         wrapGAppsHook4
         cargo-tauri
+        electron
       ];
 
       buildInputs = with pkgs; [
