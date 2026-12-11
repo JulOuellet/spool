@@ -22,7 +22,7 @@
   const task = $derived(findTask(id))
   const items = $derived(taskItems(id))
   const done = $derived(items.filter((item) => item.status === 'done').length)
-  const queued = $derived(items.filter((item) => board.queue.includes(item.id)).length)
+  const queued = $derived(board.queue.filter((request) => request.taskId === id).length)
   const next = $derived(nextItem(id))
   const daysLeft = $derived(task?.hasDue ? daysBetween(today(), task.due) : Infinity)
   const urgency = $derived(task?.done ? '' : daysLeft < 0 ? 'overdue' : daysLeft <= 3 ? 'soon' : '')

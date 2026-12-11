@@ -341,6 +341,11 @@
             {/if}
             <div class="markdown">{@html renderMarkdownOnce(entry.message.body)}</div>
           </div>
+        {:else if entry.message.role === 'queue'}
+          <div class="message peer queue">
+            <span class="from" title="You handled a queue item this manager raised">Queue</span>
+            <div class="text">{entry.message.body}</div>
+          </div>
         {:else}
           <div class="message user">
             {#each entry.message.images as id (id)}
@@ -719,6 +724,16 @@
     border-left: 2px solid var(--task);
     background: color-mix(in oklab, var(--task) 8%, transparent);
     border-radius: 2px 12px 12px 2px;
+  }
+
+  /* The user speaking through the queue: on the user's side, but not something they typed. */
+  .message.queue {
+    --task: var(--muted);
+    align-self: flex-end;
+  }
+
+  .message.queue .text {
+    white-space: pre-wrap;
   }
 
   .from {

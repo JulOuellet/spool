@@ -12,10 +12,10 @@
   import AxisNode from './AxisNode.svelte'
   import {
     addDependency,
+    askAbout,
     board,
     closeMenu,
     connect,
-    enqueue,
     findTask,
     nextItem,
     toggleMenu,
@@ -255,7 +255,7 @@
     onconnect={({ source, target }) => addDependency(target, source)}
     onnodedrag={({ event }) => (ui.draggingOverDock = isOverDock(event))}
     onnodedragstop={({ targetNode, event }) => {
-      if (targetNode && isOverDock(event)) enqueue(targetNode.id)
+      if (targetNode && isOverDock(event)) askAbout(targetNode.id)
       ui.draggingOverDock = false
       // Cards always return to their computed place; dragging is only a gesture.
       ui.layoutVersion++
@@ -304,7 +304,13 @@
     </div>
   {/if}
 
-  <QueueDock bind:element={dock} onselect={focusItem} />
+  <QueueDock
+    bind:element={dock}
+    onselect={({ itemId, taskId }) => {
+      if (itemId) focusItem(itemId)
+      else if (taskId) focusTask(taskId)
+    }}
+  />
 </div>
 
 <style>

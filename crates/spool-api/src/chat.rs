@@ -33,6 +33,8 @@ pub enum Role {
     /// Said by another manager: the root manager in a task's conversation, a task's
     /// manager in the root manager's.
     Peer,
+    /// Said by the user through the queue: a request this manager raised was handled.
+    Queue,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

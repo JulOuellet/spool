@@ -1,8 +1,9 @@
 <script lang="ts">
   import { Handle, Position, type NodeProps } from '@xyflow/svelte'
   import {
-    enqueue,
+    askAbout,
     findItem,
+    itemRequests,
     nearFocus,
     openDependencies,
     queuePosition,
@@ -14,7 +15,7 @@
 
   const item = $derived(findItem(id))
   const waitingOn = $derived(item ? openDependencies(item).length : 0)
-  const position = $derived(queuePosition(id))
+  const requests = $derived(itemRequests(id))
 
   const state = $derived.by(() => {
     if (!item) return { kind: 'todo', label: '' }
@@ -41,10 +42,18 @@
     <div class="title">{item.title}</div>
     <div class="meta">
       <span class="state"><span class="dot"></span>{state.label}</span>
-      {#if position}
-        <span class="queued">#{position} in queue</span>
+      {#if requests.length > 0}
+        <span class="queued" title={requests.map((request) => request.text).join('\n')}>
+          {requests.length === 1
+            ? `#${queuePosition(requests[0].id)} in queue`
+            : `${requests.length} in queue`}
+        </span>
       {:else if item.status !== 'done'}
-        <button class="nodrag" onclick={(event) => (event.stopPropagation(), enqueue(id))}>
+        <button
+          class="nodrag"
+          title="Put this item in the queue, as something for you to deal with"
+          onclick={(event) => (event.stopPropagation(), askAbout(id))}
+        >
           Queue →
         </button>
       {/if}

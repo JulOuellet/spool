@@ -6,6 +6,7 @@ use axum::{Json, Router, routing::get};
 use spool_api::Health;
 use spool_core::chat::ChatService;
 use spool_core::items::ItemService;
+use spool_core::requests::RequestService;
 use spool_core::settings::SettingsService;
 use spool_core::tasks::TaskService;
 use tower_http::cors::CorsLayer;
@@ -21,6 +22,7 @@ pub const ALLOWED_ORIGINS: [&str; 2] = ["http://localhost:5173", "spool://app"];
 #[derive(Clone)]
 pub struct AppState {
     pub items: ItemService,
+    pub requests: RequestService,
     pub tasks: TaskService,
     pub settings: SettingsService,
     pub chat: ChatService,
@@ -33,6 +35,12 @@ pub struct AppState {
 impl FromRef<AppState> for ItemService {
     fn from_ref(state: &AppState) -> Self {
         state.items.clone()
+    }
+}
+
+impl FromRef<AppState> for RequestService {
+    fn from_ref(state: &AppState) -> Self {
+        state.requests.clone()
     }
 }
 
@@ -66,6 +74,7 @@ pub fn router(state: AppState) -> Router {
         .route("/events", get(events))
         .merge(routes::chat::router())
         .merge(routes::items::router())
+        .merge(routes::requests::router())
         .merge(routes::settings::router())
         .merge(routes::tasks::router())
         .merge(routes::terminal::router())

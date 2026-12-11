@@ -7,8 +7,9 @@ use reqwest::Url;
 use reqwest::blocking::{Client, RequestBuilder, Response};
 use spool_api::chat::{ChatScope, ChatView, Role, SendMessage};
 use spool_api::items::{
-    AddDependency, CreateItem, EditItem, Enqueue, ItemView, SetStatus as SetItemStatus, Status,
+    AddDependency, CreateItem, EditItem, ItemView, SetStatus as SetItemStatus, Status,
 };
+use spool_api::requests::{CreateRequest, HandleRequest, Raiser, RequestView};
 use spool_api::settings::Settings;
 use spool_api::tasks::{
     self, CreateTask, EditTask, ListTasks, SetDir, SetDueDate, SetStatus, TaskView,
@@ -29,7 +30,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Add an item; without a task it goes to the end of the queue
+    /// Add an item to a task
     Add {
         /// The item's title; quotes are optional
         #[arg(required = true)]
@@ -37,20 +38,22 @@ enum Command {
         /// The task the item belongs to, by ref or id
         #[arg(long)]
         task: Option<String>,
-        /// Also queue an item that belongs to a task
-        #[arg(long)]
-        queue: bool,
     },
     /// Show every item
     List,
-    /// Show the queue: the items that need attention, in order
+    /// Show the queue: what is needed from the user, in order
     Queue,
-    /// Put an item in the queue, or change the note of a queued item
-    Enqueue {
-        id: i64,
-        /// Why the item needs attention
+    /// Put a queue item in the queue: something the user has to do or decide
+    Ask {
+        /// What is needed from the user; quotes are optional
+        #[arg(required = true)]
+        what: Vec<String>,
+        /// The item it is about
         #[arg(long)]
-        note: Option<String>,
+        item: Option<i64>,
+        /// The task it is about, by ref or id; the item's task or your own when omitted
+        #[arg(long)]
+        task: Option<String>,
         /// Put it first instead of last
         #[arg(long, conflicts_with = "at")]
         front: bool,
@@ -58,11 +61,23 @@ enum Command {
         #[arg(long)]
         at: Option<usize>,
     },
-    /// Take an item out of the queue once it has been dealt with
-    Handled { id: i64 },
+    /// As the user: take a queue item out once it has been dealt with, which tells the
+    /// manager who raised it
+    Handled {
+        /// The queue item's id, as `spool queue` shows it
+        id: i64,
+        /// The answer to pass on to the manager who raised it
+        #[arg(long)]
+        reply: Option<String>,
+    },
+    /// Take back a queue item that no longer applies; nobody is told
+    Withdraw {
+        /// The queue item's id, as `spool queue` shows it
+        id: i64,
+    },
     /// Mark an item as in progress
     Start { id: i64 },
-    /// Mark an item as done; it leaves the queue
+    /// Mark an item as done
     Done { id: i64 },
     /// Mark an item as blocked
     Block { id: i64 },
@@ -219,14 +234,20 @@ fn main() -> anyhow::Result<()> {
     let addr = std::env::var("SPOOL_ADDR").unwrap_or_else(|_| DEFAULT_ADDR.to_owned());
     let items_url = format!("http://{addr}/items");
     let tasks_url = format!("http://{addr}/tasks");
+    let queue_url = format!("http://{addr}/queue");
     let client = Client::new();
 
     match cli.command {
-        Command::Add { title, task, queue } => {
+        Command::Add { title, task } => {
+            let Some(task) = task else {
+                bail!(
+                    "an item belongs to a task: name it with --task. \
+                     For something the user has to do or decide, use `spool ask`"
+                );
+            };
             let body = CreateItem {
                 title: title.join(" "),
                 task,
-                queue: queue.then_some(true),
             };
             let response = send(client.post(&items_url).json(&body), &addr)?;
 
@@ -234,68 +255,79 @@ fn main() -> anyhow::Result<()> {
                 println!("{}", response.text()?);
             } else {
                 let item: ItemView = response.json()?;
-                match item.queue_pos {
-                    Some(position) => println!(
-                        "Added #{} at position {position} of the queue: {}",
-                        item.id, item.title
-                    ),
-                    None => println!("Added #{}: {}", item.id, item.title),
-                }
+                println!("Added #{}: {}", item.id, item.title);
             }
         }
-        Command::List | Command::Queue => {
-            let queue_only = matches!(cli.command, Command::Queue);
+        Command::List => {
             let response = send(client.get(&items_url), &addr)?;
 
-            if cli.json && queue_only {
-                let queue = send(client.get(format!("http://{addr}/queue")), &addr)?;
-                println!("{}", queue.text()?);
-            } else if cli.json {
+            if cli.json {
                 println!("{}", response.text()?);
             } else {
                 let items: Vec<ItemView> = response.json()?;
                 let tasks: Vec<TaskView> = send(client.get(&tasks_url), &addr)?.json()?;
-                if queue_only {
-                    print_queue(&items, &tasks);
-                } else {
-                    print_items(&items, &tasks);
-                }
+                print_items(&items, &tasks);
             }
         }
-        Command::Enqueue {
-            id,
-            note,
+        Command::Queue => {
+            let response = send(client.get(&queue_url), &addr)?;
+
+            if cli.json {
+                println!("{}", response.text()?);
+            } else {
+                let queue: Vec<RequestView> = response.json()?;
+                let tasks: Vec<TaskView> = send(client.get(&tasks_url), &addr)?.json()?;
+                print_queue(&queue, &tasks);
+            }
+        }
+        Command::Ask {
+            what,
+            item,
+            task,
             front,
             at,
         } => {
-            let body = Enqueue {
-                note,
+            let body = CreateRequest {
+                body: what.join(" "),
+                raised_by: raiser()?,
+                task,
+                item,
                 position: if front { Some(1) } else { at },
             };
-            let url = format!("http://{addr}/queue/{id}");
-            let response = send(client.put(url).json(&body), &addr)?;
+            let response = send(client.post(&queue_url).json(&body), &addr)?;
 
             if cli.json {
                 println!("{}", response.text()?);
             } else {
-                let item: ItemView = response.json()?;
+                let request: RequestView = response.json()?;
                 println!(
-                    "#{} is at position {} of the queue: {}",
-                    item.id,
-                    item.queue_pos.unwrap_or_default(),
-                    item.title
+                    "Queue item {} is at position {} of the queue: {}",
+                    request.id, request.position, request.body
                 );
+                if request.raised_by != Raiser::User {
+                    println!(
+                        "You will get a message when the user has handled it; do not wait for it."
+                    );
+                }
             }
         }
-        Command::Handled { id } => {
-            let url = format!("http://{addr}/queue/{id}");
-            let response = send(client.delete(url), &addr)?;
-
-            if cli.json {
-                println!("{}", response.text()?);
-            } else {
-                let item: ItemView = response.json()?;
-                println!("#{} is out of the queue: {}", item.id, item.title);
+        Command::Handled { id, reply } => {
+            if raiser()? != Raiser::User {
+                bail!(
+                    "only the user handles queue items; \
+                     `spool withdraw` takes back one that no longer applies"
+                );
+            }
+            let url = format!("{queue_url}/{id}/handled");
+            send(client.post(url).json(&HandleRequest { reply }), &addr)?;
+            if !cli.json {
+                println!("Queue item {id} is handled");
+            }
+        }
+        Command::Withdraw { id } => {
+            send(client.delete(format!("{queue_url}/{id}")), &addr)?;
+            if !cli.json {
+                println!("Queue item {id} is withdrawn");
             }
         }
         Command::Start { id } => set_item_status(&client, &addr, id, Status::InProgress, cli.json)?,
@@ -374,6 +406,21 @@ fn main() -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+/// Who runs this command: the manager spoold started it for, or one of its subagents,
+/// which inherit `SPOOL_MANAGER`; the user without it.
+fn raiser() -> anyhow::Result<Raiser> {
+    match std::env::var("SPOOL_MANAGER") {
+        Err(_) => Ok(Raiser::User),
+        Ok(manager) if manager == "root" => Ok(Raiser::RootManager),
+        Ok(manager) => {
+            let task_id = manager.parse().with_context(|| {
+                format!("SPOOL_MANAGER is neither `root` nor a task id: {manager}")
+            })?;
+            Ok(Raiser::TaskManager { task_id })
+        }
+    }
 }
 
 fn set_item_status(
@@ -592,6 +639,7 @@ fn print_chat(view: &ChatView, of_task: bool, last: usize) {
                 let images = message.images.len();
                 println!("user: {} [{images} image(s) attached]\n", message.body)
             }
+            (Role::Queue, _) => println!("user, through the queue: {}\n", message.body),
             (Role::Manager, _) => println!("manager: {}\n", message.body),
             (Role::Tool, _) => println!("  $ {}", message.body),
             (Role::Peer, Some(task)) => println!("manager of task {task}: {}\n", message.body),
@@ -632,47 +680,42 @@ fn print_items(items: &[ItemView], tasks: &[TaskView]) {
     }
 
     for item in items {
-        let queued = match item.queue_pos {
-            Some(position) => format!("queue {position}"),
-            None => String::new(),
-        };
         println!(
-            "{:>4}  {:<11}  {:<10}  {:<8}  {}{}",
+            "{:>4}  {:<11}  {:<10}  {}{}",
             item.id,
             status_label(item.status),
             task_label(item.task_id, tasks),
-            queued,
             item.title,
             waiting_note(item, items)
         );
     }
 }
 
-fn print_queue(items: &[ItemView], tasks: &[TaskView]) {
-    let mut queue: Vec<&ItemView> = items
-        .iter()
-        .filter(|item| item.queue_pos.is_some())
-        .collect();
-    queue.sort_by_key(|item| item.queue_pos);
-
+fn print_queue(queue: &[RequestView], tasks: &[TaskView]) {
     if queue.is_empty() {
         println!("The queue is empty.");
         return;
     }
 
-    for item in queue {
+    for request in queue {
+        let raised_by = match request.raised_by {
+            Raiser::User => "the user".to_owned(),
+            Raiser::RootManager => "the main manager".to_owned(),
+            Raiser::TaskManager { task_id } => {
+                format!("the manager of {}", task_label(Some(task_id), tasks))
+            }
+        };
+        let item = request
+            .item_id
+            .map_or(String::new(), |id| format!(", item #{id}"));
         println!(
-            "{:>2}.  #{:<4}  {:<11}  {:<10}  {}{}",
-            item.queue_pos.unwrap_or_default(),
-            item.id,
-            status_label(item.status),
-            task_label(item.task_id, tasks),
-            item.title,
-            waiting_note(item, items)
+            "{:>2}.  [{}]  {}",
+            request.position, request.id, request.body
         );
-        if let Some(note) = &item.queue_note {
-            println!("       > {note}");
-        }
+        println!(
+            "       by {raised_by}; task {}{item}",
+            task_label(request.task_id, tasks)
+        );
     }
 }
 
