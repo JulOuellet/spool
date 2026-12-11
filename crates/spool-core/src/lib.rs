@@ -4,5 +4,6 @@ pub mod error;
 pub mod items;
 pub mod settings;
 pub mod tasks;
+pub mod usage;
 
 pub use error::{Error, Result};

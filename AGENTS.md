@@ -213,6 +213,49 @@ Board-wide settings are rows in the `settings` table (`spool-core/src/settings.r
 read and saved as one document through `GET` and `PUT /settings`. So far:
 `default_task_dir` (`spool settings`, `spool settings task-dir <path>|--clear`).
 
+## Plan usage
+
+How much of the user's Claude plan is used: for each limit the plan has (the session's
+five hours, the week, a week's limit on one model), the percentage used, when it resets
+and whether it is reached. The plan belongs to the account, so there is one set of
+figures for the whole board, whichever manager's Claude Code they came from. They are
+rows of `plan_limits` (`spool-core/src/usage.rs`), kept by `PlanUsage` in
+`spoold/src/usage.rs`, so they are shown after a restart of spoold.
+
+- Claude Code (2.1.337) gives them in two ways, which is all spoold relies on:
+  - Its answer to a `get_usage` control request, which its schema calls experimental.
+    spoold sends it with `skip_behaviors` (no scan of local transcripts) and `detached`
+    (answered during a turn too). Claude Code reads the figures from claude.ai itself,
+    without reaching a model, in about a third of a second. Used: `rate_limits`, with
+    `five_hour`, `seven_day`, `seven_day_opus`, `seven_day_sonnet` and
+    `seven_day_oauth_apps` (each `null`, or `utilization` as a whole percentage,
+    `utilization_precise` to one decimal and `resets_at` as ISO text) and `model_scoped`
+    (the same with a `display_name`); and `rate_limits_available`, false for an account
+    without a plan. A limit is reached when `utilization` is 100: the precise figure of a
+    blocked account can read just under.
+  - A `rate_limit_event` line during a turn, when the figures moved. Used from its
+    `rate_limit_info`: `unifiedWindows.five_hour` and `.seven_day` (`utilization` as a
+    fraction, `resetsAt` in seconds since 1970, `status`), which the schema marks as
+    internal, and at the top `status` with `rateLimitType`: `rejected` when requests are
+    refused because of that limit. Only `allowed` lines were ever seen; the refused ones
+    are read as the schema describes them.
+- An answer replaces every limit; a line updates the session and the week and leaves the
+  others. Once a limit's reset time has passed, its figure is no longer served.
+- Claude Code is asked when a manager starts it, at the end of each turn, and when
+  `GET /usage` is read, but at most once a minute for all managers together (`FRESH`).
+  `GET /usage` has the root manager's Claude Code asked, started if need be, and waits
+  for the answer; when there is none, it serves what is kept, and each limit says when it
+  was read (`read_at`).
+- The `usage_changed` event tells clients to read `GET /usage` again. The app also reads
+  it every five minutes (`usage.svelte.ts`), which keeps the figures current while no
+  manager works.
+- In the app (`PlanUsage.svelte`): a small meter per limit under the board's buttons, and
+  in the chat's header when the chat fills the window. From 80% a limit is in the warning
+  colour with its reset time; a reached one reads `limit reached, resets …` in red;
+  figures over 15 minutes old are dimmed. The tooltip has the reset time and the age.
+- `spool usage` prints the same for the managers, whose shared prompt names it. What they
+  do with it is still to come.
+
 ## Board layout
 
 `apps/desktop/src/lib/layout.ts` places a task's item cards in columns by dependency

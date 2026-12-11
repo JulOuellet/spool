@@ -1,3 +1,5 @@
+mod usage;
+
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, anyhow, bail};
@@ -113,6 +115,8 @@ enum Command {
         #[arg(long, default_value_t = 10)]
         last: usize,
     },
+    /// Show how much of the user's Claude plan is used and when each limit resets
+    Usage,
 }
 
 #[derive(Subcommand)]
@@ -371,6 +375,7 @@ fn main() -> anyhow::Result<()> {
                 print_chat(&response.json()?, of_task, last);
             }
         }
+        Command::Usage => usage::run(&client, &addr, cli.json)?,
     }
 
     Ok(())

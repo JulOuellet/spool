@@ -3,6 +3,7 @@ pub mod items;
 pub mod settings;
 pub mod tasks;
 pub mod terminal;
+pub mod usage;
 
 use serde::{Deserialize, Serialize};
 

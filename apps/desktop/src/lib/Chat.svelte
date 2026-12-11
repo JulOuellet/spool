@@ -22,6 +22,7 @@
     type ContextUsage,
   } from './api'
   import { renderMarkdown, renderMarkdownOnce } from './markdown'
+  import PlanUsage from './PlanUsage.svelte'
   import SlashMenu from './SlashMenu.svelte'
   import Subagents from './Subagents.svelte'
   import Terminal from './Terminal.svelte'
@@ -270,6 +271,8 @@
           </span>
         {/if}
       </div>
+      <!-- The board shows it otherwise, which this size covers. -->
+      {#if focus}<PlanUsage />{/if}
       <div class="sizes">
         <button
           aria-pressed={chat.mode === 'chat'}
