@@ -3,28 +3,28 @@
   import { fade } from 'svelte/transition'
   import { focus } from './focus'
   import {
-    addOneOff,
+    ask,
     board,
-    complete,
     findItem,
-    findTask,
     markHandled,
     moveInQueue,
+    raiserTask,
     saveQueuePosition,
     taskColor,
     ui,
+    type Request,
   } from './board.svelte'
 
   let {
     element = $bindable(),
     onselect,
-  }: { element?: HTMLElement; onselect: (id: string) => void } = $props()
-
-  const queued = $derived(board.queue.map(findItem).filter((item) => item !== undefined))
+  }: { element?: HTMLElement; onselect: (request: Request) => void } = $props()
 
   let list: HTMLElement
-  let newTitle = $state('')
+  let newText = $state('')
   let adding = $state(false)
+  // What is typed in each card's reply field, by request id.
+  let replies = $state<Record<string, string>>({})
   let dragging = $state<string | null>(null)
   let moved = false
   // Cards animate into place after a swap; ignore the pointer until they settle.
@@ -32,13 +32,31 @@
 
   function submit(event: SubmitEvent) {
     event.preventDefault()
-    const title = newTitle.trim()
-    if (title) addOneOff(title)
-    newTitle = ''
+    const text = newText.trim()
+    if (text) ask(text)
+    newText = ''
+  }
+
+  function handle(event: SubmitEvent, id: string) {
+    event.preventDefault()
+    markHandled(id, replies[id] ?? '')
+    delete replies[id]
+  }
+
+  // Who raised a request, as its card says it; nothing for the user's own.
+  function origin(request: Request): string {
+    if (request.raisedBy.kind === 'user') return ''
+    return raiserTask(request)?.key ?? 'Manager'
+  }
+
+  // A card takes the colour of the task whose manager raised it, else of the task it is about.
+  function color(request: Request): string {
+    const task = raiserTask(request)?.id ?? request.taskId
+    return task || request.raisedBy.kind === 'user' ? taskColor(task) : 'var(--accent)'
   }
 
   function onpointerdown(event: PointerEvent, id: string) {
-    if ((event.target as HTMLElement).closest('button')) return
+    if ((event.target as HTMLElement).closest('button, input')) return
     dragging = id
     moved = false
     list.setPointerCapture(event.pointerId)
@@ -52,14 +70,15 @@
       return card.dataset.id !== dragging && event.clientX >= rect.left && event.clientX <= rect.right
     })
     if (!target) return
-    moveInQueue(dragging, board.queue.indexOf(target.dataset.id!))
+    moveInQueue(dragging, board.queue.findIndex((request) => request.id === target.dataset.id))
     moved = true
     lockedUntil = performance.now() + 220
   }
 
   function onpointerup() {
-    if (dragging && moved) saveQueuePosition(dragging)
-    if (dragging && !moved) onselect(dragging)
+    const request = board.queue.find((request) => request.id === dragging)
+    if (request && moved) saveQueuePosition(request.id)
+    if (request && !moved) onselect(request)
     dragging = null
   }
 
@@ -80,47 +99,53 @@
 
 <section class="dock" class:receiving={ui.draggingOverDock} bind:this={element} {onwheel}>
   <div class="list" bind:this={list} {onpointermove} {onpointerup} role="list">
-    {#each queued as item, index (item.id)}
+    {#each board.queue as request, index (request.id)}
+      {@const item = findItem(request.itemId ?? '')}
+      {@const from = origin(request)}
       <div
         class="card"
         class:now={index === 0}
-        class:active={item.status === 'in_progress'}
-        class:dragging={dragging === item.id}
-        data-id={item.id}
-        style:--task={taskColor(item.taskId)}
+        class:dragging={dragging === request.id}
+        data-id={request.id}
+        style:--task={color(request)}
         role="listitem"
         animate:flip={{ duration: 200 }}
         transition:fade={{ duration: 150 }}
-        onpointerdown={(event) => onpointerdown(event, item.id)}
+        onpointerdown={(event) => onpointerdown(event, request.id)}
       >
-        <div class="origin">
-          {findTask(item.taskId)?.key ?? 'one-off'}
-          {#if index === 0}<span>now</span>{/if}
-        </div>
-        <div class="title">{item.title}</div>
-        {#if item.note}
-          <div class="note" title={item.note}>{item.note}</div>
+        {#if from || index === 0}
+          <div class="origin">
+            {from}
+            {#if index === 0}<span>now</span>{/if}
+          </div>
         {/if}
-        <div class="actions">
-          <button
-            class="primary"
-            onclick={() => markHandled(item.id)}
-            title="Dealt with: take it out of the queue"
-          >
-            Handled
-          </button>
-          <button onclick={() => complete(item.id)} title="Mark the item as done">Done</button>
-        </div>
+        <div class="title" title={request.text}>{request.text}</div>
+        {#if item && item.title !== request.text}
+          <div class="about" title={item.title}>{item.title}</div>
+        {/if}
+        <form class="actions" onsubmit={(event) => handle(event, request.id)}>
+          <button class="primary" title="Dealt with: take it out of the queue">Handled</button>
+          {#if from}
+            <input
+              bind:value={replies[request.id]}
+              placeholder="Reply…"
+              aria-label="Reply to the manager who asked"
+              title="Your answer, sent with Handled. Enter sends it."
+            />
+          {/if}
+        </form>
       </div>
     {:else}
-      <p class="empty">The queue is empty. Drag a card here, or use its “Queue →” button.</p>
+      <p class="empty">
+        The queue is empty. Managers put here what they need from you; “+” adds a note of your own.
+      </p>
     {/each}
 
     <!-- Where the next card would land: the end of the queue. -->
     {#if adding}
       <form class="ghost" onsubmit={submit}>
         <input
-          bind:value={newTitle}
+          bind:value={newText}
           placeholder="What came up?"
           aria-label="New queue item"
           onblur={() => (adding = false)}
@@ -139,15 +164,15 @@
 </section>
 
 <style>
-  .note {
+  /* The item a request is about. */
+  .about {
     overflow: hidden;
-    padding-left: 0.5rem;
-    font-size: 0.75rem;
-    color: var(--warning);
+    font-size: 11px;
+    color: var(--muted);
     white-space: nowrap;
     text-overflow: ellipsis;
-    border-left: 2px solid var(--warning);
   }
+
 
   .dock {
     position: absolute;
@@ -300,10 +325,6 @@
     }
   }
 
-  .card.active:not(.now) {
-    box-shadow: 0 0 0 3px color-mix(in oklab, var(--task) 25%, transparent);
-  }
-
   .card.dragging {
     cursor: grabbing;
     border-color: var(--task);
@@ -319,6 +340,7 @@
   }
 
   .origin span {
+    margin-left: auto;
     color: var(--text);
     text-transform: uppercase;
     letter-spacing: 0.05em;
@@ -344,12 +366,30 @@
     font-size: 11px;
   }
 
+  /* The answer that goes with Handled, for a request a manager raised. */
+  .actions input {
+    flex: 1;
+    /* Takes the room the button leaves, and never widens the card. */
+    width: 0;
+    padding: 0 0.4rem;
+    font-size: 11px;
+    font-weight: 400;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    user-select: text;
+  }
+
+  .actions input:focus {
+    border-color: var(--task);
+  }
+
   .card:not(.now) .actions {
     opacity: 0;
     transition: opacity 0.15s;
   }
 
-  .card:hover .actions {
+  .card:hover .actions,
+  .card:focus-within .actions {
     opacity: 1;
   }
 

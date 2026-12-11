@@ -11,11 +11,27 @@ export interface ItemView {
   task_id: number | null
   title: string
   status: ItemStatus
-  queue_pos: number | null
-  queue_note: string | null
   depends_on: number[]
   created_at: string
   updated_at: string
+}
+
+// Who raised a request, and so who is told once it is handled: nobody for the user's own.
+export type Raiser =
+  | { kind: 'user' }
+  | { kind: 'root_manager' }
+  | { kind: 'task_manager'; task_id: number }
+
+// One entry of the queue: something that is needed from the user.
+export interface RequestView {
+  id: number
+  body: string
+  raised_by: Raiser
+  // The task it is about, and the item of that task, when there are any.
+  task_id: number | null
+  item_id: number | null
+  position: number
+  created_at: string
 }
 
 export interface TaskView {
@@ -48,7 +64,8 @@ export interface ChatMessage {
   id: number
   // 'tool' is something the manager did; its body is the command. 'peer' is another
   // manager speaking: the main one in a task's chat, a task's one in the main chat.
-  role: 'user' | 'manager' | 'tool' | 'peer'
+  // 'queue' is the user speaking through the queue, by handling a request of this manager's.
+  role: 'user' | 'manager' | 'tool' | 'peer' | 'queue'
   body: string
   // For a peer message, the task whose manager said it; null for the main manager.
   from_task: number | null
@@ -219,9 +236,9 @@ export const api = {
   settings: () => request<Settings>('GET', '/settings'),
   saveSettings: (settings: Settings) => request<Settings>('PUT', '/settings', settings),
   deleteTask: (id: number) => request<void>('DELETE', `/tasks/${id}`),
-  // `task` is the id of the task the item belongs to; without one the item is a one-off.
-  createItem: (title: string, task?: number) =>
-    request<ItemView>('POST', '/items', { title, task: task?.toString() }),
+  // `task` is the id of the task the item belongs to.
+  createItem: (title: string, task: number) =>
+    request<ItemView>('POST', '/items', { title, task: task.toString() }),
   deleteItem: (id: number) => request<void>('DELETE', `/items/${id}`),
   addDependency: (id: number, depends_on: number) =>
     request<ItemView>('POST', `/items/${id}/dependencies`, { depends_on }),
@@ -229,10 +246,14 @@ export const api = {
     request<ItemView>('DELETE', `/items/${id}/dependencies/${dependsOn}`),
   setItemStatus: (id: number, status: ItemStatus) =>
     request<ItemView>('PUT', `/items/${id}/status`, { status }),
-  enqueue: (id: number) => request<ItemView>('PUT', `/queue/${id}`, {}),
-  unqueue: (id: number) => request<ItemView>('DELETE', `/queue/${id}`),
+  queue: () => request<RequestView[]>('GET', '/queue'),
+  // Raises a request of the user's own, about an item when one is given.
+  ask: (body: string, item?: number) => request<RequestView>('POST', '/queue', { body, item }),
+  // `reply` is the user's answer for the manager who raised the request.
+  handle: (id: number, reply: string | null) =>
+    request<void>('POST', `/queue/${id}/handled`, { reply }),
   moveInQueue: (id: number, position: number) =>
-    request<ItemView>('PUT', `/queue/${id}/position`, { position }),
+    request<RequestView>('PUT', `/queue/${id}/position`, { position }),
   setDueDate: (taskId: number, due_date: string | null) =>
     request<TaskView>('PUT', `/tasks/${taskId}/due-date`, { due_date }),
   // In the chat calls, `task` is the id of the task whose manager is meant, or null for

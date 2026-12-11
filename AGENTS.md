@@ -1,8 +1,8 @@
 # spool
 
-A workflow manager. Work items from several parallel tasks (Jira
-epics) plus one-off requests are ordered into a single queue that is processed
-one item at a time. The aim is to reduce context-switching cost.
+A workflow manager. Several parallel tasks (Jira epics) are worked on by
+managers, and what they need from the user is ordered into a single queue that
+is handled one entry at a time. The aim is to reduce context-switching cost.
 
 ## How to work on this project
 
@@ -48,6 +48,17 @@ root manager for the whole board and one manager per task; a chat's scope is
 - A task manager does the task's work, through one subagent per item. Items
   have no session of their own. The board is the shared memory: managers and
   subagents record progress with `spool`.
+- A manager reaches the user through the queue (see "The queue" below): it
+  raises a request with `spool ask`, goes on or ends its turn, and is told in
+  its conversation when the user has handled it. `Managers::handled` delivers
+  that message through `Manager::hear_from_queue`: like what another manager
+  says it waits while the manager is busy and starts a turn when it is idle
+  (`Sender` and the worker's `waiting` in `manager.rs`), and it starts the
+  manager's Claude Code if need be. It goes to the manager's current
+  conversation, so to the new one after a clear; one that was waiting when the
+  conversation was cleared is kept and told to the new one. Such a turn is not
+  reported to the root manager. A message still waiting when spoold stops is
+  lost.
 - The root manager treats task managers like subagents the user can also talk
   to. `spool tell <task> <message>` (`POST /chat/instructions?task=`) puts its
   instruction in the task's conversation as a `peer` message; when that turn
@@ -56,7 +67,8 @@ root manager for the whole board and one manager per task; a chat's scope is
   not reported. What a manager hears from another one waits while it is busy;
   what the user types is refused then. `spool chat [task]` prints the end of a
   conversation. spoold sets `SPOOL_MANAGER` (`root` or the task id) for its
-  managers, and `spool tell` only runs for `root`.
+  managers, and `spool tell` only runs for `root`. Subagents inherit it, which
+  is how what they raise in the queue is credited to their task's manager.
 - Workers never call each other: a task manager's worker sends a `Report` over
   a channel, and `Managers::pass_on` hands it to the root manager.
 - spoold starts `claude` in its streaming JSON mode (one JSON document per line
@@ -81,7 +93,9 @@ root manager for the whole board and one manager per task; a chat's scope is
   scope is its current one. Finished messages are stored in `chat_messages`
   (user, manager, tool, peer). A tool message keeps the tool, its input and, once it
   arrives, its output (cut to 20 000 characters), matched by Claude Code's id for
-  the call.
+  the call. A message that came through the queue is a `user` row with `from_queue`
+  set; the API gives it a role of its own, `queue`, which the chat shows labelled
+  "Queue".
 - The user can attach images to a message by pasting them into the chat input or
   dropping them on the chat; a message may be images alone. They are sent in
   `POST /chat/messages` as base64 (`images`), stored as blobs in `chat_images`, which
@@ -91,7 +105,9 @@ root manager for the whole board and one manager per task; a chat's scope is
   WebP, told by the file's first bytes rather than declared; at most 5 MiB each and 6
   per message. That route alone accepts a request body larger than axum's 2 MiB.
   A migration that rebuilds `chat_messages` has to carry `chat_images` over too:
-  dropping the old table deletes its images through the foreign key.
+  dropping the old table deletes its images through the foreign key. So a new kind
+  of message is told by a column added with `ALTER TABLE ... ADD COLUMN` (as
+  `from_queue` is), not by a new value in the `role` CHECK, which needs a rebuild.
 - The model shown in the chat's text box, where it is also the button that changes it, is the last one Claude Code named, never a guess
   of spoold's. Claude Code names it in its answer to a `get_settings` request
   (`applied.model`), which the worker sends each time it starts Claude Code; in the
@@ -132,7 +148,8 @@ root manager for the whole board and one manager per task; a chat's scope is
   (`[on|off]`) offers those as choices.
 - Prompt history: in the chat input the up arrow on the first row, and the down arrow on
   the last, walk through the prompts the user sent in the shown conversation
-  (`history.svelte.ts`). They are read from the conversation's `user` messages, so
+  (`history.svelte.ts`). They are read from the conversation's `user` messages (not its
+  `queue` ones, which the user did not type), so
   nothing is stored for it and a cleared chat starts with none. Rows are the drawn ones:
   the text is laid out again in a hidden element to know where it wrapped. A recalled
   prompt that is a command does not open the command list until it is edited.
@@ -255,11 +272,56 @@ Conventions:
   with a `CHECK` constraint matching the Rust enum. Timestamps are ISO 8601 UTC
   text.
 
+## The queue
+
+The queue is the user's inbox. An entry is a request (`spool-core/src/requests.rs`,
+table `requests`; "queue item" in what managers and the user read): what is
+needed from the user, raised by a manager or by the user.
+
+- A request has its text, who raised it (`Raiser`: the user, the root manager
+  or a task's manager), optionally the task it is about and one item of that
+  task, and its place in the queue. It is not tied to an item: an item can have
+  several requests, at once or over time, and its status does not touch them
+  (a done item's requests stay).
+- The task defaults to the item's task, else to the task of the manager who
+  raises it. An item named together with another task is refused.
+- Who raises: `spool ask` reads `SPOOL_MANAGER`; without it the request is the
+  user's. A subagent's request is therefore its task manager's.
+- "Handled" (`POST /queue/{id}/handled`, with an optional `reply`) deletes the
+  request and, if a manager raised it, tells that manager:
+  `Queue item "<text>" handled by the user`, followed by ` with note: <reply>`
+  when there is one. The manager prompts rely on these words. Nobody is told
+  about the user's own requests. `spool handled` is refused when
+  `SPOOL_MANAGER` is set: handling is the user's.
+- "Withdraw" (`DELETE /queue/{id}`, `spool withdraw`) deletes a request without
+  telling anyone, for one that stopped applying. It is not checked that the
+  one who withdraws raised it.
+- Handled and withdrawn requests are not kept; the conversation of the manager
+  who was told is the record.
+- Deleting a task deletes the requests about it and those its manager raised.
+  Deleting an item keeps its requests, without the item, so that the manager
+  who asked still gets its answer.
+- Order: a request goes to the end, the front or a position
+  (`POST /queue`, `position`). Agents never reorder existing entries; the user
+  does, in the app (`PUT /queue/{id}/position`), so the CLI has no move
+  command. The stored `position` only orders the rows and may have gaps (a
+  deleted task leaves some); the place counted from 1 is worked out when
+  reading.
+- In the app (`QueueDock.svelte`): a card shows the text, who raised it (the
+  task's key, or "Manager" for the root manager) and the item's title; a click
+  opens the item, else the task, on the board. "Handled" is one click; on a
+  manager's request a reply field sits next to it, sent with the click or with
+  Enter. "+" adds a text-only request of the user's own. On the board, an
+  item's "Queue →" button, or dragging its card onto the dock, raises a request
+  of the user's own about it, with the item's title as text; an item with open
+  requests shows its place in the queue instead.
+
 ## Data model decisions
 
-- A task groups work items and is never in the queue itself. Items without a
-  task are allowed. Linking is still to come: a migration adding `task_id` to
-  `items`.
+- A task groups work items. Every new item belongs to a task (`spool add`
+  needs `--task`); something to do that belongs to no task is a request in the
+  queue. Older databases still hold items without a task: they are kept, listed
+  by `spool list`, and not shown in the app.
 - Task statuses: `open`, `done`, `archived`, set by hand. Progress
   (not started, in progress, blocked) is derived from a task's items, never
   stored.
@@ -276,15 +338,6 @@ Conventions:
 - Item statuses: `todo`, `in_progress`, `blocked`, `done`.
 - An item's title is changed through `PATCH /items/{id}` (`spool edit <id> <title>`).
   An item cannot move to another task.
-- The queue is an inbox of items that need the user's attention, one row per
-  queued item in `queue_entries` (position counted from 1, optional note saying
-  why). Status and queue membership are independent.
-- Items with a task are created outside the queue; items without one go to its
-  end. Queueing is explicit, "handled" takes an item out and leaves its status
-  alone, and a done item leaves the queue.
-- Agents may queue an item at the end, the front or a position, but may not
-  reorder existing entries; reordering is done by the user in the app, so the
-  CLI has no move command.
 - Several items can be in progress at once (agents work in parallel). The
   queue is what needs the user's attention, handled one at a time.
 - An item may depend on other items of the same task only. Loops are refused.

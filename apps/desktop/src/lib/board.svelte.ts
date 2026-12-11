@@ -6,6 +6,8 @@ import {
   type ItemStatus,
   type ItemView,
   type NewTask,
+  type Raiser,
+  type RequestView,
   type Settings,
   type TaskEdit,
   type TaskView,
@@ -16,7 +18,8 @@ import { addDays, today } from './dates'
 
 export type Status = ItemStatus
 
-// Ids are prefixed strings ("t3", "i12") because the canvas needs one id space for all nodes.
+// Ids are prefixed strings ("t3", "i12", "r7") because the canvas needs one id space for all
+// nodes.
 export interface Task {
   id: string
   // The ref, or "#id" for a task without one.
@@ -41,8 +44,17 @@ export interface Item {
   title: string
   status: Status
   dependsOn: string[]
-  // Why the item is in the queue, if a reason was given.
-  note: string | null
+}
+
+// One entry of the queue: something a manager, or the user, needs from the user.
+export interface Request {
+  id: string
+  text: string
+  // Who is told once it is handled: nobody for the user's own.
+  raisedBy: Raiser
+  // What it is about, when it is about a task or one of its items.
+  taskId: string | null
+  itemId: string | null
 }
 
 const TASK_COLORS = 6
@@ -52,8 +64,8 @@ const OPEN_ENDED_DAYS = 14
 export const board = $state({
   tasks: [] as Task[],
   items: [] as Item[],
-  // Ids of the queued items, first to last.
-  queue: [] as string[],
+  // First to last.
+  queue: [] as Request[],
   settings: { default_task_dir: null } as Settings,
   loaded: false,
   error: null as string | null,
@@ -79,6 +91,7 @@ export const ui = $state({
 
 const taskId = (id: number) => `t${id}`
 const itemId = (id: number) => `i${id}`
+const requestId = (id: number) => `r${id}`
 export const numeric = (id: string) => Number(id.slice(1))
 
 function toTask(task: TaskView): Task {
@@ -105,7 +118,16 @@ function toItem(item: ItemView): Item {
     title: item.title,
     status: item.status,
     dependsOn: item.depends_on.map(itemId),
-    note: item.queue_note,
+  }
+}
+
+function toRequest(request: RequestView): Request {
+  return {
+    id: requestId(request.id),
+    text: request.body,
+    raisedBy: request.raised_by,
+    taskId: request.task_id === null ? null : taskId(request.task_id),
+    itemId: request.item_id === null ? null : itemId(request.item_id),
   }
 }
 
@@ -115,22 +137,23 @@ let lastLoaded = ''
 // Agents change the board in bursts, so the reloads are coalesced.
 const refresh = coalesced(async () => {
   try {
-    const [tasks, items, settings] = await Promise.all([api.tasks(), api.items(), api.settings()])
+    const [tasks, items, queue, settings] = await Promise.all([
+      api.tasks(),
+      api.items(),
+      api.queue(),
+      api.settings(),
+    ])
     board.error = null
-    const loaded = JSON.stringify([tasks, items, settings])
+    const loaded = JSON.stringify([tasks, items, queue, settings])
     if (loaded === lastLoaded) return
     lastLoaded = loaded
     board.settings = settings
     board.tasks = tasks.map(toTask)
     // Items of archived tasks are not shown.
     board.items = items
-      .filter((item) => item.task_id === null || tasks.some((task) => task.id === item.task_id))
+      .filter((item) => tasks.some((task) => task.id === item.task_id))
       .map(toItem)
-    board.queue = items
-      .filter((item) => item.queue_pos !== null)
-      .sort((a, b) => a.queue_pos! - b.queue_pos!)
-      .map((item) => itemId(item.id))
-      .filter((id) => board.items.some((item) => item.id === id))
+    board.queue = queue.map(toRequest)
     board.loaded = true
     ui.layoutVersion++
   } catch {
@@ -250,27 +273,37 @@ export function nextItem(id: string): Item | undefined {
 }
 
 export function queuePosition(id: string): number | null {
-  const index = board.queue.indexOf(id)
+  const index = board.queue.findIndex((request) => request.id === id)
   return index === -1 ? null : index + 1
 }
 
-export function enqueue(id: string) {
+// The open requests about an item, in the order of the queue.
+export function itemRequests(id: string): Request[] {
+  return board.queue.filter((request) => request.itemId === id)
+}
+
+// The task whose manager raised a request, if one did.
+export function raiserTask(request: Request): Task | undefined {
+  const { raisedBy } = request
+  return raisedBy.kind === 'task_manager' ? findTask(taskId(raisedBy.task_id)) : undefined
+}
+
+// Puts a request of the user's own about an item in the queue, unless the item has one.
+export function askAbout(id: string) {
   const item = findItem(id)
-  if (!item || item.status === 'done' || board.queue.includes(id)) return
-  send(api.enqueue(numeric(id)))
+  if (!item || item.status === 'done' || itemRequests(id).length > 0) return
+  send(api.ask(item.title, numeric(id)))
 }
 
-// Takes an item out of the queue once it has been dealt with; its status is untouched.
-export function markHandled(id: string) {
-  send(api.unqueue(numeric(id)))
+// Puts a request of the user's own in the queue: a note of something to do.
+export function ask(text: string) {
+  send(api.ask(text))
 }
 
-export function complete(id: string) {
-  send(api.setItemStatus(numeric(id), 'done'))
-}
-
-export function addOneOff(title: string) {
-  send(api.createItem(title))
+// Takes a request out of the queue once it has been dealt with. The manager who raised
+// it is told, with the reply if there is one.
+export function markHandled(id: string, reply: string) {
+  send(api.handle(numeric(id), reply.trim() || null))
 }
 
 export function addTask(task: NewTask) {
@@ -330,10 +363,10 @@ export function removeDependency(id: string, dependsOn: string) {
 // Reordering and due dates change on screen while dragging and are saved when the drag ends.
 
 export function moveInQueue(id: string, toIndex: number) {
-  const fromIndex = board.queue.indexOf(id)
+  const fromIndex = board.queue.findIndex((request) => request.id === id)
   if (fromIndex === -1 || fromIndex === toIndex) return
-  board.queue.splice(fromIndex, 1)
-  board.queue.splice(toIndex, 0, id)
+  const [request] = board.queue.splice(fromIndex, 1)
+  board.queue.splice(toIndex, 0, request)
 }
 
 export function saveQueuePosition(id: string) {
