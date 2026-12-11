@@ -96,7 +96,7 @@ export interface ChatView {
   draft: string
   approval: Approval | null
   error: string | null
-  // The model the manager runs on; null until Claude Code has started.
+  // The model the manager runs on; null for a manager whose Claude Code never ran.
   model: string | null
 }
 

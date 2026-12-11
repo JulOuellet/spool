@@ -44,6 +44,9 @@ export const chat = $state({
 const RELOAD_MS = 1000
 let lastReload = -Infinity
 let reloadTimer: ReturnType<typeof setTimeout> | undefined
+// The chat whose manager was last asked for its model, which a manager that never ran
+// does not know: undefined for none yet.
+let askedModelOf: number | null | undefined
 
 // Called when the conversation of `taskId` changed (null for the root manager). The shown
 // one is reloaded at once after a quiet moment; changes that follow closely share a reload.
@@ -70,6 +73,12 @@ const refreshShown = coalesced(async () => {
     if (taskId !== chat.task) return
     pendingDraft = ''
     Object.assign(chat, { ...view, messages: merged(chat.messages, view.messages) })
+    if (view.model === null && askedModelOf !== taskId) {
+      askedModelOf = taskId
+      // Listing the commands starts the manager's Claude Code, which tells spoold its
+      // model. No model is reached, and spoold announces the answer.
+      api.commands(taskId).catch(() => {})
+    }
   } catch {
     // The board already reports that spoold cannot be reached.
   }

@@ -17,7 +17,7 @@ use spool_api::chat::{
     ApprovalView, ChatView, CommandView, CommandsView, ManagerStatus, MessageView, ModelView,
     Role as ApiRole, ToolCall as ApiToolCall,
 };
-use spool_core::chat::{self, ChatService, Message, NewImage, Role, Scope, ToolCall};
+use spool_core::chat::{self, ChatService, ManagerModel, Message, NewImage, Role, Scope, ToolCall};
 use spool_core::settings::SettingsService;
 use spool_core::tasks::{Task, TaskService};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
@@ -268,6 +268,8 @@ type Reply = oneshot::Sender<Result<(), String>>;
 /// A request Claude Code has yet to answer.
 enum Pending {
     Offer,
+    /// The settings in force, which name the model the next reply will come from.
+    Settings,
     Model {
         model: String,
         /// Absent when spoold asks again for the model the user chose earlier.
@@ -285,7 +287,8 @@ struct State {
     draft: String,
     approval: Option<Approval>,
     error: Option<String>,
-    /// The model Claude Code last said it is running on; unknown until it has started.
+    /// The model Claude Code last said it is running on, kept across restarts of spoold;
+    /// unknown for a manager whose Claude Code never ran.
     model: Option<String>,
     /// The commands and models of this session; unknown until Claude Code has started.
     offer: Option<Offer>,
@@ -323,8 +326,10 @@ impl Manager {
             id: session.id,
             saved: session.has_replies,
         });
+        let ManagerModel { chosen, reported } = chat.model(scope).await?;
         let state = Arc::new(Mutex::new(State {
             session,
+            model: reported,
             ..State::default()
         }));
         let (commands, inbox) = mpsc::channel(COMMAND_BUFFER);
@@ -341,7 +346,7 @@ impl Manager {
             reporting: false,
             pending: HashMap::new(),
             waking: Vec::new(),
-            chosen_model: None,
+            chosen_model: chosen,
         };
         tokio::spawn(worker.run(inbox));
 
@@ -496,7 +501,7 @@ struct Worker {
     /// Who waits to hear that Claude Code has said what it offers.
     waking: Vec<Reply>,
     /// The model the user chose, asked for again each time Claude Code is started,
-    /// since it only holds for the process it was set in.
+    /// since it only holds for the process it was set in. Stored with `State::model`.
     chosen_model: Option<String>,
 }
 
@@ -637,7 +642,8 @@ impl Worker {
         .await;
     }
 
-    /// Starts Claude Code if it is not running, and asks it what it offers.
+    /// Starts Claude Code if it is not running, and asks it what it offers and which
+    /// model it runs on. None of that reaches a model.
     async fn wake(&mut self, session: &Session) -> Result<(), String> {
         if self.claude.is_some() {
             return Ok(());
@@ -648,6 +654,9 @@ impl Worker {
         if let Some(model) = self.chosen_model.clone() {
             self.request_model(model, None).await;
         }
+        // Asked last: requests are answered in order, so this tells the chosen model.
+        self.request(json!({ "subtype": "get_settings" }), Pending::Settings)
+            .await;
         Ok(())
     }
 
@@ -699,9 +708,15 @@ impl Worker {
     }
 
     /// Handles Claude Code's answer to one of spoold's requests.
-    fn answered(&mut self, answer: Answer) {
+    async fn answered(&mut self, answer: Answer) {
         let refused = answer.error;
         match self.pending.remove(&answer.request_id) {
+            // A Claude Code that cannot say leaves the model to the first turn.
+            Some(Pending::Settings) => {
+                if let Some(model) = answer.response["applied"]["model"].as_str() {
+                    self.runs_on(model.to_owned()).await;
+                }
+            }
             Some(Pending::Offer) => {
                 let outcome = match refused {
                     Some(error) => Err(error),
@@ -722,6 +737,7 @@ impl Worker {
                         if let Some(name) = answer.response["model"].as_str() {
                             lock(&self.state).model = Some(name.to_owned());
                         }
+                        self.keep_model().await;
                         self.changed();
                         Ok(())
                     }
@@ -740,6 +756,30 @@ impl Worker {
         }
     }
 
+    /// Notes the model Claude Code says it runs on, when that is news.
+    async fn runs_on(&mut self, model: String) {
+        {
+            let mut state = lock(&self.state);
+            if state.model.as_deref() == Some(model.as_str()) {
+                return;
+            }
+            state.model = Some(model);
+        }
+        self.keep_model().await;
+        self.changed();
+    }
+
+    /// Stores what the manager runs on, to show it and ask for it again after a restart.
+    async fn keep_model(&self) {
+        let model = ManagerModel {
+            chosen: self.chosen_model.clone(),
+            reported: lock(&self.state).model.clone(),
+        };
+        if let Err(err) = self.chat.save_model(self.scope, &model).await {
+            error!(%err, "could not save the manager's model");
+        }
+    }
+
     /// Lets go of Claude Code, which ends its process, and of what it was asked.
     fn end(&mut self) {
         self.claude = None;
@@ -750,7 +790,15 @@ impl Worker {
     async fn new_conversation(&mut self) {
         self.end();
         self.waiting.clear();
-        *lock(&self.state) = State::default();
+        {
+            let mut state = lock(&self.state);
+            // The model is the manager's, not the conversation's: the next one runs on it.
+            let model = state.model.take();
+            *state = State {
+                model,
+                ..State::default()
+            };
+        }
         self.report("My conversation was cleared before I finished.".into());
         // Recorded now, so that it stays the current conversation across a restart.
         if let Err(err) = self.session().await {
@@ -788,12 +836,8 @@ impl Worker {
                 commands,
                 terminal_slash_commands,
             } => {
-                let named_model = model.is_some();
                 {
                     let mut state = lock(&self.state);
-                    if let Some(model) = model {
-                        state.model = Some(model);
-                    }
                     if let Some(names) = terminal_slash_commands {
                         state.terminal_only = names;
                     }
@@ -801,11 +845,11 @@ impl Worker {
                         offer.commands = commands;
                     }
                 }
-                if named_model {
-                    self.changed();
+                if let Some(model) = model {
+                    self.runs_on(model).await;
                 }
             }
-            Output::ControlResponse { response } => self.answered(response),
+            Output::ControlResponse { response } => self.answered(response).await,
             Output::Assistant {
                 message,
                 parent_tool_use_id,
@@ -814,7 +858,7 @@ impl Worker {
                 if parent_tool_use_id.is_none()
                     && let Some(model) = message.model.filter(|model| !model.starts_with('<'))
                 {
-                    lock(&self.state).model = Some(model);
+                    self.runs_on(model).await;
                 }
                 for block in message.content {
                     match block {
@@ -1522,6 +1566,70 @@ mod tests {
         manager.say("switch".into()).await.unwrap();
         let view = eventually(&manager, |view| !view.busy && view.messages.len() == 5).await;
         assert_eq!(view.model.as_deref(), Some("claude-test-2"));
+    }
+
+    /// The same manager after a restart of spoold, which keeps nothing but the database.
+    async fn restarted(manager: &Manager) -> Manager {
+        let (folders, chat) = (manager.folders.clone(), manager.chat.clone());
+        let managers = Managers::new(folders, chat, Events::new());
+        managers.get(manager.scope).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_model_is_known_before_the_first_message_and_from_then_on() {
+        let manager = manager_running(FAKE_CLAUDE).await;
+
+        // Starting Claude Code is enough to learn it.
+        manager.commands().await.unwrap();
+        let view = eventually(&manager, |view| view.model.is_some()).await;
+        assert_eq!(view.model.as_deref(), Some("claude-test-1"));
+        assert!(view.messages.is_empty() && !view.busy);
+
+        manager.say("hello".into()).await.unwrap();
+        eventually(&manager, |view| !view.busy && view.messages.len() == 3).await;
+        manager.new_conversation().await;
+        let view = eventually(&manager, |view| view.messages.is_empty()).await;
+        assert_eq!(view.model.as_deref(), Some("claude-test-1"));
+
+        let view = restarted(&manager).await.view().await.unwrap();
+        assert_eq!(view.model.as_deref(), Some("claude-test-1"));
+    }
+
+    #[tokio::test]
+    async fn the_chosen_model_survives_a_restart() {
+        let manager = manager_running(FAKE_CLAUDE).await;
+        manager.set_model("quick".into()).await.unwrap();
+
+        let manager = restarted(&manager).await;
+        let view = manager.view().await.unwrap();
+        assert_eq!(view.model.as_deref(), Some("claude-quick-test"));
+
+        // The new Claude Code process is asked for it, or it would answer on its default.
+        manager.say("hello".into()).await.unwrap();
+        let view = eventually(&manager, |view| !view.busy && view.messages.len() == 3).await;
+        assert_eq!(view.model.as_deref(), Some("claude-quick-test"));
+    }
+
+    #[tokio::test]
+    async fn a_kept_model_gives_way_to_what_claude_code_says() {
+        let manager = manager_running(FAKE_CLAUDE).await;
+        let outdated = ManagerModel {
+            chosen: None,
+            reported: Some("claude-test-0".into()),
+        };
+        manager
+            .chat
+            .save_model(Scope::Root, &outdated)
+            .await
+            .unwrap();
+
+        let manager = restarted(&manager).await;
+        let view = manager.view().await.unwrap();
+        assert_eq!(view.model.as_deref(), Some("claude-test-0"));
+
+        manager.commands().await.unwrap();
+        let current = |view: &ChatView| view.model.as_deref() == Some("claude-test-1");
+        eventually(&manager, current).await;
     }
 
     #[tokio::test]

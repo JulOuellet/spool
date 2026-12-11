@@ -83,7 +83,8 @@ pub struct ChatView {
     pub draft: String,
     pub approval: Option<ApprovalView>,
     pub error: Option<String>,
-    /// The model the manager runs on; `null` until Claude Code has started and said so.
+    /// The model the manager runs on, as its Claude Code last said; `null` for a manager
+    /// whose Claude Code never ran.
     pub model: Option<String>,
 }
 
