@@ -16,6 +16,7 @@ use manager::{Folders, Managers};
 use spool_core::chat::ChatService;
 use spool_core::db;
 use spool_core::items::ItemService;
+use spool_core::requests::RequestService;
 use spool_core::settings::SettingsService;
 use spool_core::tasks::TaskService;
 use terminal::Terminals;
@@ -54,6 +55,7 @@ async fn main() -> anyhow::Result<()> {
     let managers = Managers::new(folders.clone(), chat.clone(), events.clone());
     let state = AppState {
         items: ItemService::new(pool.clone()),
+        requests: RequestService::new(pool.clone()),
         tasks,
         settings,
         chat,

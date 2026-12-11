@@ -21,6 +21,7 @@ use spool_api::chat::{
 use spool_core::chat::{
     self, ChatService, ContextUsage, ManagerModel, Message, NewImage, Role, Scope, ToolCall,
 };
+use spool_core::requests::{Raiser, Request};
 use spool_core::settings::SettingsService;
 use spool_core::tasks::{Task, TaskService};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
@@ -199,6 +200,20 @@ impl Managers {
         Ok(manager)
     }
 
+    /// Tells the manager who raised `request` that the user handled it, with the user's
+    /// reply if there is one. The manager's Claude Code is started for that if need be.
+    /// Nobody is told about a request of the user's own.
+    pub async fn handled(&self, request: &Request, reply: Option<&str>) -> spool_core::Result<()> {
+        if let Raiser::Manager(scope) = request.raised_by {
+            let manager = self.get(scope).await?;
+            // Refused only when there is nothing to say.
+            let _ = manager
+                .hear_from_queue(handled_message(&request.body, reply))
+                .await;
+        }
+        Ok(())
+    }
+
     /// What every started manager is doing.
     pub async fn statuses(&self) -> Vec<ManagerStatus> {
         let started = self.started.lock().await;
@@ -251,10 +266,9 @@ pub struct Manager {
 enum Command {
     Say {
         body: String,
-        /// Attached by the user; other managers send none.
+        /// Attached by the user in the chat; nobody else sends any.
         images: Vec<NewImage>,
-        /// The manager who said it; `None` when it was the user.
-        from: Option<Scope>,
+        from: Sender,
     },
     Answer {
         allow: bool,
@@ -269,6 +283,16 @@ enum Command {
         model: String,
         reply: Reply,
     },
+}
+
+/// Who a message to a manager comes from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sender {
+    /// The user, typing in the chat.
+    User,
+    Manager(Scope),
+    /// The user, by handling a request of this manager's in the queue.
+    Queue,
 }
 
 /// Where the background task says how a command went, for the route that waits to know.
@@ -430,18 +454,28 @@ impl Manager {
         if lock(&self.state).busy {
             return Err(Refusal::Busy);
         }
-        let from = None;
+        let from = Sender::User;
         self.send(Command::Say { body, images, from }).await;
         Ok(())
     }
 
-    /// Passes on what another manager said. Unlike the user's messages, it waits when
+    /// Passes on what another manager said. Unlike what the user types, it waits when
     /// this manager is busy.
     pub async fn hear(&self, body: String, from: Scope) -> Result<(), Refusal> {
+        self.deliver(body, Sender::Manager(from)).await
+    }
+
+    /// Passes on that the user handled a request this manager raised. It waits when this
+    /// manager is busy, and no report of the turn it starts goes to the root manager.
+    pub async fn hear_from_queue(&self, body: String) -> Result<(), Refusal> {
+        self.deliver(body, Sender::Queue).await
+    }
+
+    async fn deliver(&self, body: String, from: Sender) -> Result<(), Refusal> {
         if body.trim().is_empty() {
             return Err(Refusal::EmptyMessage);
         }
-        let (images, from) = (Vec::new(), Some(from));
+        let images = Vec::new();
         self.send(Command::Say { body, images, from }).await;
         Ok(())
     }
@@ -518,8 +552,8 @@ struct Worker {
     state: Arc<Mutex<State>>,
     claude: Option<Claude>,
     reports: mpsc::UnboundedSender<Report>,
-    /// What other managers said while this one was busy, and who said it.
-    waiting: VecDeque<(String, Scope)>,
+    /// What other managers and the queue said while this one was busy, and who said it.
+    waiting: VecDeque<(String, Sender)>,
     /// Whether the turn being worked on was asked for by the root manager, which is
     /// then told how it ended.
     reporting: bool,
@@ -570,24 +604,27 @@ impl Worker {
             while !lock(&self.state).busy
                 && let Some((body, from)) = self.waiting.pop_front()
             {
-                self.say(body, Vec::new(), Some(from)).await;
+                self.say(body, Vec::new(), from).await;
             }
         }
     }
 
-    async fn say(&mut self, body: String, images: Vec<NewImage>, from: Option<Scope>) {
+    async fn say(&mut self, body: String, images: Vec<NewImage>, from: Sender) {
         if lock(&self.state).busy {
-            if let Some(from) = from {
+            // What the user types is refused before it gets here; this one lost a race.
+            if from != Sender::User {
                 self.waiting.push_back((body, from));
             }
             return;
         }
-        self.reporting = from == Some(Scope::Root);
+        self.reporting = from == Sender::Manager(Scope::Root);
         let saved = async {
             let session = self.session().await?;
+            let chat = &self.chat;
             match from {
-                Some(from) => self.chat.append_peer(&session.id, from, &body).await?,
-                None => self.chat.append_user(&session.id, &body, &images).await?,
+                Sender::User => chat.append_user(&session.id, &body, &images).await?,
+                Sender::Manager(from) => chat.append_peer(&session.id, from, &body).await?,
+                Sender::Queue => chat.append_from_queue(&session.id, &body).await?,
             };
             Ok::<_, spool_core::Error>(session)
         };
@@ -607,8 +644,10 @@ impl Worker {
             return self.fail(message);
         }
         let text = match from {
-            Some(from) => format!("[From {}]\n{}", self.name_of(from).await, body.trim()),
-            None => body.trim().to_owned(),
+            Sender::Manager(from) => {
+                format!("[From {}]\n{}", self.name_of(from).await, body.trim())
+            }
+            Sender::User | Sender::Queue => body.trim().to_owned(),
         };
         self.write(json!({
             "type": "user",
@@ -838,19 +877,21 @@ impl Worker {
     /// Notes how full Claude Code says the context is, when that is news.
     async fn counted(&mut self, context: ContextUsage) {
         let session = {
-            let mut state = lock(&self.state);
+            let state = lock(&self.state);
             if state.context == Some(context) {
                 return;
             }
             let Some(session) = state.session.clone() else {
                 return;
             };
-            state.context = Some(context);
             session
         };
+        // Stored before it is shown, so that what is shown is never ahead of what a
+        // restart would find.
         if let Err(err) = self.chat.save_context(&session.id, context).await {
             error!(%err, "could not save the size of the context");
         }
+        lock(&self.state).context = Some(context);
         self.changed();
     }
 
@@ -866,7 +907,9 @@ impl Worker {
 
     async fn new_conversation(&mut self) {
         self.end();
-        self.waiting.clear();
+        // What the user answered in the queue is not lost with the conversation: it is
+        // told to the new one.
+        self.waiting.retain(|(_, from)| *from == Sender::Queue);
         {
             let mut state = lock(&self.state);
             // The model is the manager's, not the conversation's: the next one runs on it.
@@ -1280,6 +1323,15 @@ fn content(text: String, images: &[NewImage]) -> Value {
     text.into_iter().chain(images).collect()
 }
 
+/// What a manager reads when the user has handled a request of its own. Its instructions
+/// tell it to expect these words.
+fn handled_message(request: &str, reply: Option<&str>) -> String {
+    match reply.map(str::trim).filter(|reply| !reply.is_empty()) {
+        Some(reply) => format!("Queue item \"{request}\" handled by the user with note: {reply}"),
+        None => format!("Queue item \"{request}\" handled by the user"),
+    }
+}
+
 fn task_name(task: &Task) -> String {
     match &task.reference {
         Some(reference) => format!("{reference} ({})", task.title),
@@ -1425,6 +1477,7 @@ fn message_view(message: Message) -> MessageView {
     MessageView {
         id: message.id.0,
         role: match message.role {
+            Role::User if message.from_queue => ApiRole::Queue,
             Role::User => ApiRole::User,
             Role::Manager => ApiRole::Manager,
             Role::Tool => ApiRole::Tool,
@@ -1606,6 +1659,7 @@ mod tests {
     use std::time::Duration;
 
     use spool_api::chat::SubagentStatus;
+    use spool_core::requests::{NewRequest, Place, RequestService};
     use spool_core::settings::Settings;
     use spool_core::tasks::NewTask;
 
@@ -1617,9 +1671,24 @@ mod tests {
         managers: Managers,
         tasks: TaskService,
         settings: SettingsService,
+        requests: RequestService,
     }
 
     impl Rig {
+        /// Raises a request and has the user handle it at once.
+        async fn handle(&self, body: &str, raised_by: Raiser, reply: Option<&str>) {
+            let new = NewRequest {
+                body: body.into(),
+                raised_by,
+                task: None,
+                item: None,
+                place: Place::End,
+            };
+            let request = self.requests.raise(new).await.unwrap();
+            let request = self.requests.close(request.id).await.unwrap();
+            self.managers.handled(&request, reply).await.unwrap();
+        }
+
         async fn task(&self, title: &str, dir: Option<&Path>) -> Task {
             let new = NewTask {
                 title: title.into(),
@@ -1648,11 +1717,13 @@ mod tests {
         let tasks = TaskService::new(pool.clone());
         let settings = SettingsService::new(pool.clone());
         let folders = Folders::new(config, tasks.clone(), settings.clone());
+        let requests = RequestService::new(pool.clone());
         let managers = Managers::new(folders, ChatService::new(pool), Events::new());
         Rig {
             managers,
             tasks,
             settings,
+            requests,
         }
     }
 
@@ -2343,6 +2414,111 @@ mod tests {
         export.stop().await.unwrap();
         let heard = eventually(&root, |view| !view.busy && view.messages.len() == 6).await;
         assert!(heard.messages[3].body.contains("stopped"), "{heard:?}");
+    }
+
+    #[test]
+    fn the_handled_message_carries_the_reply_when_there_is_one() {
+        assert_eq!(
+            handled_message("merge PR #12", Some("  ")),
+            r#"Queue item "merge PR #12" handled by the user"#
+        );
+        assert_eq!(
+            handled_message("keep the old endpoint?", Some(" remove it ")),
+            r#"Queue item "keep the old endpoint?" handled by the user with note: remove it"#
+        );
+    }
+
+    #[tokio::test]
+    async fn a_handled_request_is_told_to_the_manager_who_raised_it_and_to_nobody_else() {
+        let rig = managers_running(FAKE_CLAUDE).await;
+        let task = rig.task("export", Some(&new_folder())).await;
+        let by_export = Raiser::Manager(Scope::Task(task.id));
+
+        rig.handle("call the bank", Raiser::User, Some("called"))
+            .await;
+        assert!(rig.managers.statuses().await.is_empty());
+
+        rig.handle("v1 or v2 schema?", by_export, Some("v2")).await;
+        let export = rig.managers.get(Scope::Task(task.id)).await.unwrap();
+        let view = eventually(&export, |view| !view.busy && view.messages.len() == 3).await;
+        assert_eq!(
+            transcript(&view),
+            [
+                (
+                    ApiRole::Queue,
+                    r#"Queue item "v1 or v2 schema?" handled by the user with note: v2"#
+                ),
+                (ApiRole::Tool, "spool queue"),
+                (ApiRole::Manager, "On it."),
+            ]
+        );
+
+        // The turn was not asked for by the root manager, which hears nothing of it.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let root = rig.managers.get(Scope::Root).await.unwrap();
+        assert!(root.view().await.unwrap().messages.is_empty());
+
+        rig.handle("merge PR #12", Raiser::Manager(Scope::Root), None)
+            .await;
+        let view = eventually(&root, |view| !view.busy && view.messages.len() == 3).await;
+        assert_eq!(view.messages[0].role, ApiRole::Queue);
+        assert_eq!(
+            view.messages[0].body,
+            r#"Queue item "merge PR #12" handled by the user"#
+        );
+    }
+
+    #[tokio::test]
+    async fn a_handled_request_waits_until_the_manager_is_free() {
+        let rig = managers_running(FAKE_CLAUDE).await;
+        let root = rig.managers.get(Scope::Root).await.unwrap();
+        root.say("delete the old task".into()).await.unwrap();
+        eventually(&root, |view| view.approval.is_some()).await;
+
+        rig.handle("merge PR #12", Raiser::Manager(Scope::Root), None)
+            .await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(root.view().await.unwrap().messages.len(), 2);
+
+        root.answer(false).await.unwrap();
+        let view = eventually(&root, |view| !view.busy && view.messages.len() == 6).await;
+        assert_eq!(
+            transcript(&view)[2..],
+            [
+                (ApiRole::Manager, "Left alone."),
+                (
+                    ApiRole::Queue,
+                    r#"Queue item "merge PR #12" handled by the user"#
+                ),
+                (ApiRole::Tool, "spool queue"),
+                (ApiRole::Manager, "On it."),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_handled_request_reaches_the_conversation_that_followed_a_cleared_one() {
+        let rig = managers_running(FAKE_CLAUDE).await;
+        let root = rig.managers.get(Scope::Root).await.unwrap();
+        let by_root = Raiser::Manager(Scope::Root);
+        let starts_with_the_queue = |view: &ChatView| {
+            !view.busy && view.messages.len() == 3 && view.messages[0].role == ApiRole::Queue
+        };
+
+        root.say("hello".into()).await.unwrap();
+        eventually(&root, |view| !view.busy && view.messages.len() == 3).await;
+        root.new_conversation().await;
+        eventually(&root, |view| view.messages.is_empty()).await;
+        rig.handle("merge PR #12", by_root, None).await;
+        eventually(&root, starts_with_the_queue).await;
+
+        // Handled while the manager was busy, in a conversation that was then cleared.
+        root.say("delete the old task".into()).await.unwrap();
+        eventually(&root, |view| view.approval.is_some()).await;
+        rig.handle("v1 or v2 schema?", by_root, Some("v2")).await;
+        root.new_conversation().await;
+        let view = eventually(&root, starts_with_the_queue).await;
+        assert!(view.messages[0].body.ends_with("with note: v2"), "{view:?}");
     }
 
     #[tokio::test]
