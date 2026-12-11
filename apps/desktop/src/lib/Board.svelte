@@ -192,6 +192,14 @@
     setTimeout(() => (ui.highlighted = null), 1800)
   }
 
+  // What the chat asks to see, such as the item of a subagent.
+  $effect(() => {
+    const id = ui.reveal
+    if (!id) return
+    ui.reveal = null
+    untrack(() => focusItem(id))
+  })
+
   async function switchView(view: View) {
     if (view === ui.view) return
     switching = true

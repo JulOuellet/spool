@@ -1,8 +1,10 @@
 <script lang="ts">
   // The manager's subagents, one box each: what it is for, for how long it has run and
   // how many tokens it holds. A box opens to show the subagent's latest steps. One that
-  // ended says how, then leaves after a moment unless it is open.
+  // ended says how, then leaves after a moment unless it is open. One that works on an
+  // item of the board names it; a click on the name shows the item.
   import type { Subagent } from './api'
+  import { findItem, itemId, taskColor, ui } from './board.svelte'
   import ToolCall from './ToolCall.svelte'
 
   let { subagents }: { subagents: Subagent[] } = $props()
@@ -43,6 +45,20 @@
     return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, '0')}m`
   }
 
+  // Managers start a description with the item's id (`#12 Add the endpoint`), which the
+  // item's own label already shows.
+  function described(subagent: Subagent): string {
+    const [id, rest] = subagent.description.match(/^\s*#(\d+)\b[\s:.-]*(.+)/)?.slice(1) ?? []
+    return rest && Number(id) === subagent.item_id ? rest : subagent.description
+  }
+
+  // The item's id and its title, unless the description says the same.
+  function label(subagent: Subagent): string {
+    const title = findItem(itemId(subagent.item_id!))?.title
+    const same = title?.toLowerCase() === described(subagent).toLowerCase()
+    return title && !same ? `#${subagent.item_id} ${title}` : `#${subagent.item_id}`
+  }
+
   const tokens = (count: number) =>
     count < 1000 ? `${count} tokens` : `${(count / 1000).toFixed(1)}k tokens`
 </script>
@@ -53,19 +69,32 @@
       {@const expanded = open.includes(subagent.id)}
       {@const earlier = subagent.tool_uses - subagent.steps.length}
       <div class="subagent {subagent.status}">
-        <button
-          class="summary"
-          aria-expanded={expanded}
-          title={subagent.description}
-          onclick={() => toggle(subagent.id)}
-        >
-          <span class="dot"></span>
-          <span class="description">{subagent.description}</span>
+        <div class="summary">
+          <button
+            class="toggle"
+            aria-expanded={expanded}
+            title={subagent.description}
+            onclick={() => toggle(subagent.id)}
+          >
+            <span class="dot"></span>
+            <span class="description">{described(subagent)}</span>
+          </button>
+          {#if subagent.item_id !== null}
+            {@const id = itemId(subagent.item_id)}
+            <button
+              class="item"
+              style:--task={taskColor(findItem(id)?.taskId ?? null)}
+              title="Show {label(subagent)} on the board"
+              onclick={() => (ui.reveal = id)}
+            >
+              {label(subagent)}
+            </button>
+          {/if}
           {#if subagent.status !== 'running'}<span class="status">{subagent.status}</span>{/if}
           <span class="count">{elapsed(subagent)}</span>
           {#if subagent.tokens !== null}<span class="count">{tokens(subagent.tokens)}</span>{/if}
           <span class="chevron">{expanded ? '▾' : '▸'}</span>
-        </button>
+        </div>
 
         {#if expanded}
           <div class="details">
@@ -107,16 +136,53 @@
   }
 
   .summary {
+    position: relative;
     display: flex;
     align-items: center;
     gap: 0.5rem;
-    width: 100%;
     padding: 0.3rem 0.6rem;
-    font: inherit;
     color: var(--muted);
+  }
+
+  .toggle {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0;
+    color: inherit;
     text-align: left;
     background: none;
     border: none;
+  }
+
+  /* The whole row opens the box, except the item's name, which lies on top. */
+  .toggle::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: 10px;
+  }
+
+  .item {
+    position: relative;
+    flex-shrink: 1;
+    min-width: 2.5rem;
+    max-width: 45%;
+    padding: 0 0.45rem;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-size: 12px;
+    color: var(--task);
+    background: none;
+    border-color: color-mix(in oklab, var(--task) 50%, transparent);
+    border-radius: 999px;
+  }
+
+  .item:hover {
+    border-color: var(--task);
   }
 
   .dot {

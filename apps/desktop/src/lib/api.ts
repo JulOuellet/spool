@@ -117,6 +117,8 @@ export interface Subagent {
   id: string
   // What it is for, in the manager's words.
   description: string
+  // The item of the manager's task it works on, when spoold could tell.
+  item_id: number | null
   status: 'running' | 'finished' | 'failed' | 'stopped'
   started_at: string
   // Null while it runs.
@@ -172,6 +174,8 @@ export interface ManagerStatus {
   busy: boolean
   // Whether it is waiting for the user to approve something.
   asking: boolean
+  // The items its running subagents work on.
+  items: number[]
 }
 
 // A partial change to a task: what is left out stays as it is, null clears.

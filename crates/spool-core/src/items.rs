@@ -82,6 +82,11 @@ impl ItemService {
         Ok(item)
     }
 
+    pub async fn get(&self, id: ItemId) -> Result<Item> {
+        let mut conn = self.pool.acquire().await?;
+        require(&mut conn, id).await
+    }
+
     pub async fn list(&self) -> Result<Vec<Item>> {
         let mut conn = self.pool.acquire().await?;
         let mut items = select_all(&mut conn).await?;
