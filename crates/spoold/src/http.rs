@@ -15,13 +15,8 @@ use crate::manager::Managers;
 use crate::routes;
 use crate::terminal::Terminals;
 
-// The Vite dev server, and the origin Tauri serves a bundled app from.
-pub const ALLOWED_ORIGINS: [&str; 3] = [
-    "http://localhost:5173",
-    "tauri://localhost",
-    // The Electron shell.
-    "spool://app",
-];
+// The Vite dev server, and the origin the Electron shell serves the built app from.
+pub const ALLOWED_ORIGINS: [&str; 2] = ["http://localhost:5173", "spool://app"];
 
 #[derive(Clone)]
 pub struct AppState {

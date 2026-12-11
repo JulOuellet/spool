@@ -23,20 +23,10 @@
   --task-5: oklch(0.78 0.08 330);
   --task-6: oklch(0.8 0.09 140);
 
-  /* How a lasting marker moves between its two states: in steps. WebKitGTK (the Tauri
-     window) redraws the whole window at the display's rate for as long as anything
-     animates smoothly, which takes most of a processor core. */
-  --pulse: step-end;
-
   font: 15px/1.5 'Geist Variable', system-ui, sans-serif;
   letter-spacing: -0.01em;
   color: var(--text);
   background: var(--bg);
-}
-
-/* Set in main.ts where Chromium draws the window, which fades cheaply. */
-:root.smooth {
-  --pulse: ease-in-out;
 }
 
 html,

@@ -1,4 +1,4 @@
-// The Electron shell: a window on the same frontend as the Tauri one, drawn by Chromium.
+// The desktop shell: one Electron window showing the frontend.
 
 const { app, BrowserWindow, net, protocol } = require('electron')
 const path = require('node:path')
@@ -29,6 +29,7 @@ app.whenReady().then(() => {
     height: 900,
     autoHideMenuBar: true,
     backgroundColor: '#1f1e1c',
+    icon: path.join(__dirname, 'icon.png'),
   })
   window.loadURL(dev ? DEV_URL : 'spool://app/')
 })

@@ -29,7 +29,7 @@ spool-cli ──> spool-api <── spoold ──> spool-core
   conversion between core types and api types.
 - `spool-cli` (bin): talks to spoold over HTTP, depends only on `spool-api`.
 
-The Tauri desktop app in `apps/desktop` is another client of spoold's HTTP API. The CLI is
+The desktop app in `apps/desktop` (a Svelte frontend in an Electron window) is another client of spoold's HTTP API. The CLI is
 mainly for agents; the app offers the same changes by hand (create tasks and
 items, statuses, dependencies, archive, delete).
 
@@ -124,12 +124,6 @@ root manager for the whole board and one manager per task; a chat's scope is
   second while changes keep coming (`RELOAD_MS` in `chat.svelte.ts`): at once after a quiet
   moment or after something the user did, else when the second is over. Each reload still
   reads the whole conversation.
-- Markers that stay on (the chat's dot and `Working…`, a task's `working` badge, the
-  queue's first card) switch between two states of a colour with `step-end`. WebKitGTK
-  redraws the whole window at the display's rate for as long as anything animates smoothly
-  or animates `opacity` (even in steps), which takes most of a processor core. A lasting
-  animation must therefore step a colour, a border or a shadow. The timing is the
-  `--pulse` variable in `app.css`, which the Electron shell turns into a fade.
 - In the app the chat is chosen explicitly and the board follows it, never the
   other way round (`chat.svelte.ts`, `Chat.svelte`).
 - Routes, all taking `?task=<ref or id>` for a task's manager: `GET /chat`,
@@ -250,13 +244,13 @@ SPOOL_DB=/tmp/spool-dev.db SPOOL_ADDR=127.0.0.1:7999 cargo run -p spoold
 
 Use `SPOOL_DB` when running locally so the real database is not touched.
 
-The desktop app runs with `cargo tauri dev` from `apps/desktop/` and talks to
-spoold on `127.0.0.1:7878`. Set `VITE_SPOOL_URL` to point it at a spoold on
-another port, for example one started on a scratch database.
+The desktop app is a web frontend in an Electron window
+(`apps/desktop/electron/main.cjs`). From `apps/desktop/`, `npm run app` builds it
+and opens it; `npm run app:dev` opens the Vite dev server (`npm run dev`) instead.
+The `electron` binary comes from the dev shell. The app talks to spoold on
+`127.0.0.1:7878`; set `VITE_SPOOL_URL` to point it at a spoold on another port, for
+example one started on a scratch database. The built app is served from the
+`spool://app` origin, which spoold allows for its API and its terminals.
 
-An Electron shell for the same frontend is being tried next to the Tauri one
-(`apps/desktop/electron/main.cjs`), because Chromium draws animations far more
-cheaply than WebKitGTK. `npm run electron` builds the app and opens it;
-`npm run electron:dev` opens the Vite dev server (`npm run dev`) instead. The
-`electron` binary comes from the dev shell. The built app is served from the
-`spool://app` origin, which spoold allows next to Tauri's.
+The shell is Electron and not Tauri because Tauri's webview on Linux, WebKitGTK,
+redraws the whole window for every frame of an animation, which made the app lag.
