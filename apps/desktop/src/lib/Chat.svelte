@@ -12,6 +12,7 @@
     stop,
     type ChatSize,
   } from './chat.svelte'
+  import { draft, imagesOf, setImages, setText, textOf } from './drafts.svelte'
   import { forget, recall, recalled } from './history.svelte'
   import {
     IMAGE_TYPES,
@@ -69,13 +70,12 @@
     return entries
   })
 
-  let text = $state('')
   let log = $state<HTMLElement>()
   let menu = $state<SlashMenu>()
 
   // An emptied input, which is also what sending leaves, ends a walk through the history.
   $effect(() => {
-    if (text === '') forget()
+    if (draft.text === '') forget()
   })
 
   // Also called when an image has loaded, which is when its height is known.
@@ -91,20 +91,31 @@
   })
 
   // The images that go with the next message, as data URLs, and why one was turned away.
-  let attached = $state<string[]>([])
+  const attached = $derived(draft.images)
   let refusal = $state('')
   let input = $state<HTMLTextAreaElement>()
   let picker = $state<HTMLInputElement>()
   // Whether files are being dragged over the chat.
   let dropping = $state(false)
-  const sendable = $derived(text.trim() !== '' || attached.length > 0)
+  const sendable = $derived(draft.text.trim() !== '' || attached.length > 0)
 
   // The input is as tall as its text, up to the limit in its style.
   $effect(() => {
-    text
+    draft.text
     if (!input) return
     input.style.height = 'auto'
     input.style.height = `${input.scrollHeight}px`
+  })
+
+  // A chat that comes into view is ready to be typed in, after the draft left in it.
+  let shown = chat.task
+  $effect(() => {
+    if (chat.task === shown) return
+    shown = chat.task
+    forget()
+    refusal = ''
+    input?.focus()
+    input?.setSelectionRange(input.value.length, input.value.length)
   })
 
   function dataUrl(file: File): Promise<string> {
@@ -117,16 +128,19 @@
   }
 
   async function attach(files: File[]) {
+    // Reading a file takes a moment, in which the user may switch to another chat.
+    const task = chat.task
     refusal = ''
     for (const file of files) {
       if (!IMAGE_TYPES.includes(file.type)) {
         refusal = 'Only PNG, JPEG, GIF and WebP images can be attached.'
       } else if (file.size > MAX_IMAGE_BYTES) {
         refusal = 'An image may be at most 5 MB.'
-      } else if (attached.length >= MAX_IMAGES) {
+      } else if (imagesOf(task).length >= MAX_IMAGES) {
         refusal = `A message may carry at most ${MAX_IMAGES} images.`
       } else {
-        attached.push(await dataUrl(file))
+        const url = await dataUrl(file)
+        setImages(task, [...imagesOf(task), url])
       }
     }
   }
@@ -188,21 +202,28 @@
 
   // Opens the slash menu on the models.
   function chooseModel() {
-    text = '/model '
+    draft.text = '/model '
     input?.focus()
   }
 
-  function submit() {
-    const body = text.trim()
-    if ((!body && attached.length === 0) || chat.busy) return
-    // A data URL is `data:<type>;base64,<data>`.
-    say(
-      body,
-      attached.map((url) => url.slice(url.indexOf(',') + 1)),
-    )
-    text = ''
-    attached = []
+  async function submit() {
+    const body = draft.text.trim()
+    const images = attached
+    if ((!body && images.length === 0) || chat.busy) return
+    const task = chat.task
+    draft.text = ''
+    draft.images = []
     refusal = ''
+    // A data URL is `data:<type>;base64,<data>`.
+    const sent = await say(
+      body,
+      images.map((url) => url.slice(url.indexOf(',') + 1)),
+    )
+    // What spoold did not take goes back to its chat, unless that one has a new draft.
+    if (!sent && textOf(task) === '' && imagesOf(task).length === 0) {
+      setText(task, body)
+      setImages(task, images)
+    }
   }
 
   // Following a link would replace the app itself, so links are shown but not followed.
@@ -212,7 +233,7 @@
 
   function onkeydown(event: KeyboardEvent) {
     if (menu?.onkeydown(event)) return
-    text = recall(event, text)
+    draft.text = recall(event, draft.text)
     // Enter sends; Shift+Enter starts a new line.
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault()
@@ -388,7 +409,7 @@
     <Subagents subagents={chat.subagents} />
 
     <form onsubmit={(event) => (event.preventDefault(), submit())}>
-      <SlashMenu bind:this={menu} bind:text quiet={recalled(text)} />
+      <SlashMenu bind:this={menu} bind:text={draft.text} quiet={recalled(draft.text)} />
       <div class="composer" class:dropping>
         {#if attached.length > 0}
           <div class="attached">
@@ -397,7 +418,7 @@
                 <img src={url} alt="Attached image {index + 1}" />
                 <button
                   type="button"
-                  onclick={() => attached.splice(index, 1)}
+                  onclick={() => (draft.images = attached.filter((_, at) => at !== index))}
                   title="Remove this image"
                   aria-label="Remove image {index + 1}"
                 >
@@ -412,7 +433,7 @@
         {/if}
         <textarea
           bind:this={input}
-          bind:value={text}
+          bind:value={draft.text}
           {onkeydown}
           {onpaste}
           rows="1"
