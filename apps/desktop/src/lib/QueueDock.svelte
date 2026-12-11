@@ -280,13 +280,14 @@
     flex-basis: 230px;
     border-color: var(--task);
     background: color-mix(in oklab, var(--task) 18%, var(--raised));
-    box-shadow: 0 0 0 2px color-mix(in oklab, var(--task) 45%, transparent);
-    animation: now 2s var(--pulse) infinite;
+    animation: now 2s ease-in-out infinite;
   }
 
-  /* See the note on the chat's markers in Chat.svelte. This card is on screen whenever
-     the queue is not empty. */
   @keyframes now {
+    0%,
+    100% {
+      box-shadow: 0 0 0 0 color-mix(in oklab, var(--task) 55%, transparent);
+    }
     50% {
       box-shadow: 0 0 0 4px color-mix(in oklab, var(--task) 20%, transparent);
     }

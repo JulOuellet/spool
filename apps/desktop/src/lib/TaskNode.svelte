@@ -166,7 +166,7 @@
     color: var(--task);
     border: 1px solid color-mix(in oklab, var(--task) 50%, transparent);
     border-radius: 999px;
-    animation: working 1.4s var(--pulse) infinite;
+    animation: working 1.4s ease-in-out infinite;
   }
 
   .manager.asking {
@@ -176,11 +176,9 @@
     animation: none;
   }
 
-  /* See the note on the chat's markers in Chat.svelte. */
   @keyframes working {
     50% {
-      color: color-mix(in oklab, var(--task) 45%, transparent);
-      border-color: color-mix(in oklab, var(--task) 22%, transparent);
+      opacity: 0.45;
     }
   }
 

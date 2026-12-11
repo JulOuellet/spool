@@ -479,7 +479,7 @@
     margin-left: auto;
     border-radius: 50%;
     background: var(--task);
-    animation: dot-working 1.4s var(--pulse) infinite;
+    animation: pulse 1.4s ease-in-out infinite;
   }
 
   .dot.asking {
@@ -698,20 +698,12 @@
   }
 
   .working {
-    animation: text-working 1.4s var(--pulse) infinite;
+    animation: pulse 1.4s ease-in-out infinite;
   }
 
-  /* Markers that stay on for as long as a manager works animate a colour, never opacity,
-     in the steps or the fade that --pulse (app.css) allows. */
-  @keyframes dot-working {
+  @keyframes pulse {
     50% {
-      background-color: color-mix(in oklab, var(--task) 40%, transparent);
-    }
-  }
-
-  @keyframes text-working {
-    50% {
-      color: color-mix(in oklab, var(--muted) 40%, transparent);
+      opacity: 0.4;
     }
   }
 
