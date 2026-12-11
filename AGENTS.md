@@ -92,10 +92,20 @@ root manager for the whole board and one manager per task; a chat's scope is
   per message. That route alone accepts a request body larger than axum's 2 MiB.
   A migration that rebuilds `chat_messages` has to carry `chat_images` over too:
   dropping the old table deletes its images through the foreign key.
-- The model shown in the chat comes from Claude Code's output: the `system` line at
-  the start of a session, then each of the manager's own `assistant` messages (not its
-  subagents'), and its answer when the model is changed. It is unknown until the
-  process has started.
+- The model shown under the chat title is the last one Claude Code named, never a guess
+  of spoold's. Claude Code names it in its answer to a `get_settings` request
+  (`applied.model`), which the worker sends each time it starts Claude Code; in the
+  `system` line at the start of every turn; in each of the manager's own `assistant`
+  messages (not its subagents'); and in its answer when the model is changed. Claude
+  Code's `initialize` answer does not say which model is in use, and the `default` in its
+  list of models is Claude Code's own default, not the model the user's settings name.
+- The model is stored per manager in `manager_models` (`reported`, with the user's choice
+  in `chosen`), so a chat shows it after a restart of spoold or a new conversation without
+  starting Claude Code. What is stored can be out of date (the user's Claude Code settings
+  may have changed): it is corrected as soon as Claude Code starts. Only a manager whose
+  Claude Code never ran has no model; the app then calls `GET /chat/commands` once
+  (`chat.svelte.ts`), which starts Claude Code without reaching a model. Reading a chat
+  (`GET /chat`, `spool chat`) starts nothing.
 - Slash commands: a message that starts with `/` is a command of Claude Code, which
   handles it itself. Typing `/` in the chat lists them (`SlashMenu.svelte`), from
   `GET /chat/commands`: spoold starts the manager's Claude Code if need be and sends it an
@@ -109,9 +119,9 @@ root manager for the whole board and one manager per task; a chat's scope is
 - `/model` is not sent as a message: `POST /chat/model` sends a `set_model` request, and
   Claude Code's answer names the model now shown. It is refused while the manager is
   working. The choice holds for one Claude Code process, so the manager's worker keeps
-  it and asks again each time it starts Claude Code (after a crash or a new
-  conversation). It is not stored: after a restart of spoold a manager is back on
-  Claude Code's own default.
+  it and asks again each time it starts Claude Code (after a crash, a new
+  conversation or a restart of spoold, since the choice is stored). There is no way yet to
+  undo a choice, that is to go back to whatever Claude Code would pick by itself.
 - Requests to Claude Code (`control_request` lines) are answered by `control_response`
   lines carrying the same `request_id`; the worker keeps what it is waiting for in
   `pending`, and a route that needs the answer waits on a `oneshot` channel.

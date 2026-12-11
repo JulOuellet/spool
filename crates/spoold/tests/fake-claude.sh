@@ -17,6 +17,9 @@ while IFS= read -r line; do
     *'"subtype":"initialize"'*)
         echo '{"type":"control_response","response":{"subtype":"success","request_id":"'"$(field "$line" request_id)"'","response":{"commands":[{"name":"deploy","description":"Ship it (project)","argumentHint":"[target]"},{"name":"review","description":"A long text about when to review.","menuDescription":"Review the diff","argumentHint":""},{"name":"model","description":"Set the AI model","argumentHint":"<model>","builtin":true},{"name":"fast","description":"Toggle fast mode","argumentHint":"[on|off]"},{"name":"clear","description":"Start a new session","argumentHint":"[name]","aliases":["reset","new"]},{"name":"vim","description":"Edit like in vim","argumentHint":""},{"name":"__internal","description":"Not for people","argumentHint":""}],"models":[{"value":"default","resolvedModel":"claude-test-1","displayName":"Default (recommended)","description":"Test 1 · For everyday tasks"},{"value":"quick","resolvedModel":"claude-quick-test","displayName":"Quick","description":"Fastest"}],"account":{}}}}'
         ;;
+    *'"subtype":"get_settings"'*)
+        echo '{"type":"control_response","response":{"subtype":"success","request_id":"'"$(field "$line" request_id)"'","response":{"effective":{},"applied":{"model":"'"$model"'","effort":"medium"}}}}'
+        ;;
     *'"subtype":"set_model"'*)
         id=$(field "$line" request_id)
         case "$(field "$line" model)" in

@@ -125,6 +125,15 @@ pub struct Session {
     pub has_replies: bool,
 }
 
+/// What a manager runs on, kept so that it holds across restarts of the daemon.
+#[derive(Debug, Clone, Default, PartialEq, Eq, sqlx::FromRow)]
+pub struct ManagerModel {
+    /// What the user asked for, such as `opus`; `None` while Claude Code decides.
+    pub chosen: Option<String>,
+    /// The full name of the model Claude Code last said it runs on.
+    pub reported: Option<String>,
+}
+
 // Must match the CHECK constraint on chat_messages.role.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type)]
 #[sqlx(rename_all = "snake_case")]
@@ -200,6 +209,25 @@ impl ChatService {
     pub async fn current_session(&self, scope: Scope) -> Result<Option<Session>> {
         let mut conn = self.pool.acquire().await?;
         Ok(find_current_session(&mut conn, scope.task_id()).await?)
+    }
+
+    /// What the scope's manager runs on, as far as it was ever saved.
+    pub async fn model(&self, scope: Scope) -> Result<ManagerModel> {
+        let mut conn = self.pool.acquire().await?;
+        let model = find_model(&mut conn, scope.task_id()).await?;
+        Ok(model.unwrap_or_default())
+    }
+
+    pub async fn save_model(&self, scope: Scope, model: &ManagerModel) -> Result<()> {
+        let mut conn = self.pool.acquire().await?;
+        upsert_model(&mut conn, scope.task_id(), model)
+            .await
+            .map_err(|err| match (&err, scope) {
+                (sqlx::Error::Database(db), Scope::Task(task)) if db.is_foreign_key_violation() => {
+                    Error::TaskNotFound(task.0.to_string())
+                }
+                _ => err.into(),
+            })
     }
 
     pub async fn append(&self, session_id: &str, role: Role, body: &str) -> Result<Message> {
@@ -335,6 +363,35 @@ async fn find_current_session(
     .await
 }
 
+async fn find_model(
+    conn: &mut SqliteConnection,
+    task_id: Option<TaskId>,
+) -> sqlx::Result<Option<ManagerModel>> {
+    sqlx::query_as("SELECT chosen, reported FROM manager_models WHERE task_id IS ?")
+        .bind(task_id)
+        .fetch_optional(conn)
+        .await
+}
+
+async fn upsert_model(
+    conn: &mut SqliteConnection,
+    task_id: Option<TaskId>,
+    model: &ManagerModel,
+) -> sqlx::Result<()> {
+    // The conflict is on the index that keeps one row per manager.
+    sqlx::query(
+        "INSERT INTO manager_models (task_id, chosen, reported) VALUES (?, ?, ?) \
+         ON CONFLICT (coalesce(task_id, 0)) \
+         DO UPDATE SET chosen = excluded.chosen, reported = excluded.reported",
+    )
+    .bind(task_id)
+    .bind(&model.chosen)
+    .bind(&model.reported)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 async fn insert(
     conn: &mut SqliteConnection,
     session_id: &str,
@@ -444,6 +501,35 @@ mod tests {
     async fn current_id(chat: &ChatService, scope: Scope) -> Option<String> {
         let session = chat.current_session(scope).await.unwrap();
         session.map(|session| session.id)
+    }
+
+    #[tokio::test]
+    async fn each_manager_keeps_the_model_it_runs_on() {
+        let (chat, tasks) = services().await;
+        let task = task(&tasks, "export").await;
+        let export = Scope::Task(task);
+        let nothing = ManagerModel::default();
+        assert_eq!(chat.model(Scope::Root).await.unwrap(), nothing);
+
+        let default = ManagerModel {
+            chosen: None,
+            reported: Some("claude-test-1".into()),
+        };
+        let quick = ManagerModel {
+            chosen: Some("quick".into()),
+            reported: Some("claude-quick-test".into()),
+        };
+        chat.save_model(Scope::Root, &quick).await.unwrap();
+        chat.save_model(Scope::Root, &default).await.unwrap();
+        chat.save_model(export, &quick).await.unwrap();
+
+        assert_eq!(chat.model(Scope::Root).await.unwrap(), default);
+        assert_eq!(chat.model(export).await.unwrap(), quick);
+
+        tasks.delete(&task.0.to_string()).await.unwrap();
+        assert_eq!(chat.model(export).await.unwrap(), nothing);
+        let saved = chat.save_model(export, &quick).await;
+        assert!(matches!(saved, Err(Error::TaskNotFound(_))), "{saved:?}");
     }
 
     #[tokio::test]
