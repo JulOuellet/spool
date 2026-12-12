@@ -2560,9 +2560,10 @@ mod tests {
     #[tokio::test]
     async fn the_root_managers_subagents_are_not_linked() {
         let rig = managers_running(FAKE_CLAUDE).await;
+        let export = rig.task("export", Some(&new_folder())).await;
         let new = NewItem {
-            title: "one-off".into(),
-            ..NewItem::default()
+            title: "endpoint".into(),
+            task: export.id.0.to_string(),
         };
         rig.items.create(new).await.unwrap();
         let manager = rig.managers.get(Scope::Root).await.unwrap();
