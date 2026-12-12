@@ -15,6 +15,12 @@ field() {
 # task $1, started by the manager's Agent tool call $2.
 running=
 
+# The line Claude Code 2.1.337 writes in a turn when the plan's limits moved. $1: whether
+# requests go through (allowed or rejected); $2: the fraction of the session's limit used.
+rate_limit() {
+    echo '{"type":"rate_limit_event","rate_limit_info":{"status":"'"$1"'","resetsAt":4070926800,"rateLimitType":"five_hour","overageStatus":"rejected","overageDisabledReason":"org_level_disabled_until","isUsingOverage":false,"unifiedWindows":{"five_hour":{"utilization":'"$2"',"resetsAt":4070926800,"status":"'"$1"'"},"seven_day":{"utilization":0.41,"resetsAt":4071315600,"status":"allowed"}}},"uuid":"u","session_id":"x","written_at":"2098-12-31T23:30:00.938Z"}'
+}
+
 # $3: its description; $4: whether it runs in the background.
 agent_started() {
     echo '{"type":"assistant","message":{"model":"'"$model"'","content":[{"type":"tool_use","id":"'"$2"'","name":"Agent","input":{"description":"'"$3"'","prompt":"Do it.","subagent_type":"general-purpose","run_in_background":'"$4"'}}]},"parent_tool_use_id":null,"session_id":"x"}'
@@ -62,6 +68,10 @@ while IFS= read -r line; do
     *'"subtype":"get_context_usage"'*)
         echo '{"type":"control_response","response":{"subtype":"success","request_id":"'"$(field "$line" request_id)"'","response":{"categories":[{"id":"messages","name":"Messages","tokens":'"$context"',"color":"purple","kind":"used"}],"totalTokens":'"$context"',"maxTokens":400000,"rawMaxTokens":400000,"autocompactSource":"experiment","autoWindow":400000,"percentage":1,"gridRows":[],"model":"'"$model"'","autoCompactThreshold":367000,"isAutoCompactEnabled":true,"apiUsage":{"input_tokens":2,"output_tokens":7,"cache_creation_input_tokens":128,"cache_read_input_tokens":'"$context"'}}}}'
         ;;
+    *'"subtype":"get_usage"'*)
+        # Cut down to a few of the fields spoold does not read.
+        echo '{"type":"control_response","response":{"subtype":"success","request_id":"'"$(field "$line" request_id)"'","response":{"session":{"total_cost_usd":0,"model_usage":{}},"subscription_type":"max","rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":13,"utilization_precise":12.5,"resets_at":"2099-01-01T04:59:59.800747+00:00","limit_dollars":null,"locked_reason":null},"seven_day":{"utilization":40,"utilization_precise":40,"resets_at":"2099-01-05T17:00:00.180098+00:00","limit_dollars":null,"locked_reason":null},"seven_day_oauth_apps":null,"seven_day_opus":null,"seven_day_sonnet":null,"tangelo":null,"extra_usage":{"is_enabled":false,"monthly_limit":null,"used_credits":null,"utilization":null,"currency":"USD"},"limits":[{"kind":"session","group":"session","percent":13,"severity":"normal","is_active":true}],"model_scoped":[{"display_name":"Test","utilization":3,"utilization_precise":2.5,"resets_at":"2099-01-05T17:00:00.180281+00:00"}]},"behaviors":null}}}'
+        ;;
     *'"subtype":"interrupt"'*)
         # Claude Code stops every subagent with the turn, those in the background too.
         for pair in $running; do
@@ -101,6 +111,11 @@ while IFS= read -r line; do
         seen=$(printf '%s' "$line" | grep -o '"type":"text"\|"media_type":"[^"]*"' | cut -d'"' -f4 | tr '\n' ' ')
         echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Seen: '"$seen"'"}]}}'
         echo '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+        ;;
+    *'use it all'*)
+        # How Claude Code ends a turn it was refused is a guess: none was seen.
+        rate_limit rejected 1
+        echo '{"type":"result","subtype":"success","is_error":true,"result":"You have hit your limit."}'
         ;;
     *delete*)
         echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"spool task delete 3"}}]}}'
@@ -160,6 +175,7 @@ while IFS= read -r line; do
         echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t0","name":"Bash","input":{"command":"spool queue"}}]}}'
         echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t0","content":"The queue is empty.","is_error":false}]}}'
         echo '{"type":"assistant","parent_tool_use_id":null,"message":{"model":"'"$model"'","content":[{"type":"text","text":"On it."}]}}'
+        rate_limit allowed 0.14
         echo '{"type":"result","subtype":"success","is_error":false,"result":"On it."}'
         ;;
     esac

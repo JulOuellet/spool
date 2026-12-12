@@ -14,6 +14,7 @@ import { appendDraft, chat, refreshChat } from './chat.svelte'
 import { keepDrafts } from './drafts.svelte'
 import { coalesced } from './coalesce'
 import { addDays, today } from './dates'
+import { followUsage, refreshUsage } from './usage.svelte'
 
 export type Status = ItemStatus
 
@@ -144,12 +145,19 @@ const refresh = coalesced(async () => {
 export function connect(): () => void {
   refresh()
   refreshChat(chat.task)
-  return subscribe({
+  refreshUsage()
+  const unfollowUsage = followUsage()
+  const unsubscribe = subscribe({
     onBoard: refresh,
     onChat: refreshChat,
     onDelta: appendDraft,
+    onUsage: refreshUsage,
     onDown: () => (board.error = 'Lost the connection to spoold. Retrying…'),
   })
+  return () => {
+    unsubscribe()
+    unfollowUsage()
+  }
 }
 
 // How long a refused change stays on screen.

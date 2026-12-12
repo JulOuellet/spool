@@ -31,6 +31,7 @@ use tracing::{error, info, warn};
 use uuid::Uuid;
 
 use crate::events::Events;
+use crate::usage::{PlanUsage, RateLimitInfo};
 
 mod subagents;
 
@@ -151,6 +152,7 @@ pub struct Managers {
     folders: Folders,
     chat: ChatService,
     events: Events,
+    usage: PlanUsage,
     // An async lock, because starting a manager reads the database while holding it.
     started: Arc<tokio::sync::Mutex<HashMap<Scope, Manager>>>,
     reports: mpsc::UnboundedSender<Report>,
@@ -163,12 +165,13 @@ struct Report {
 }
 
 impl Managers {
-    pub fn new(folders: Folders, chat: ChatService, events: Events) -> Self {
+    pub fn new(folders: Folders, chat: ChatService, events: Events, usage: PlanUsage) -> Self {
         let (reports, inbox) = mpsc::unbounded_channel();
         let managers = Self {
             folders,
             chat,
             events,
+            usage,
             started: Arc::default(),
             reports,
         };
@@ -217,6 +220,23 @@ impl Managers {
 
     pub fn folders(&self) -> &Folders {
         &self.folders
+    }
+
+    /// Has the root manager's Claude Code, started if need be, say how much of the plan
+    /// is used, unless one was asked a moment ago. That reaches no model. Returns once
+    /// the answer is kept; without one, what was known before still stands.
+    pub async fn refresh_usage(&self) {
+        if !self.usage.due() {
+            return;
+        }
+        match self.get(Scope::Root).await {
+            Ok(root) => {
+                if let Err(refusal) = root.ask_usage().await {
+                    warn!(?refusal, "could not ask Claude Code for the plan usage");
+                }
+            }
+            Err(err) => error!(%err, "could not reach the root manager for the plan usage"),
+        }
     }
 
     /// To be called when the folder the scope's manager runs in has changed. Claude Code
@@ -269,6 +289,10 @@ enum Command {
         model: String,
         reply: Reply,
     },
+    /// Asks how much of the plan is used; answered once Claude Code has said.
+    Usage {
+        reply: Reply,
+    },
 }
 
 /// Where the background task says how a command went, for the route that waits to know.
@@ -285,6 +309,11 @@ enum Pending {
     Model {
         model: String,
         /// Absent when spoold asks again for the model the user chose earlier.
+        reply: Option<Reply>,
+    },
+    /// How much of the plan is used.
+    Usage {
+        /// Absent when no route waits for the answer.
         reply: Option<Reply>,
     },
 }
@@ -335,6 +364,7 @@ impl Manager {
             folders,
             chat,
             events,
+            usage,
             reports,
             ..
         } = managers.clone();
@@ -360,6 +390,7 @@ impl Manager {
             folders: folders.clone(),
             chat: chat.clone(),
             events,
+            usage,
             state: Arc::clone(&state),
             claude: None,
             reports,
@@ -492,6 +523,12 @@ impl Manager {
         answered(answer).await
     }
 
+    async fn ask_usage(&self) -> Result<(), Refusal> {
+        let (reply, answer) = oneshot::channel();
+        self.send(Command::Usage { reply }).await;
+        answered(answer).await
+    }
+
     async fn send(&self, command: Command) {
         // Fails only once the background task is gone, which happens at shutdown.
         let _ = self.commands.send(command).await;
@@ -515,6 +552,7 @@ struct Worker {
     folders: Folders,
     chat: ChatService,
     events: Events,
+    usage: PlanUsage,
     state: Arc<Mutex<State>>,
     claude: Option<Claude>,
     reports: mpsc::UnboundedSender<Report>,
@@ -559,6 +597,7 @@ impl Worker {
                     Some(Command::NewConversation) => self.new_conversation().await,
                     Some(Command::Wake { reply }) => self.wake_for(reply).await,
                     Some(Command::SetModel { model, reply }) => self.set_model(model, reply).await,
+                    Some(Command::Usage { reply }) => self.ask_usage_for(reply).await,
                     None => break,
                 },
                 line = next_line(&mut self.claude) => match line {
@@ -693,6 +732,7 @@ impl Worker {
         // Asked last: requests are answered in order, so this tells the chosen model.
         self.request(json!({ "subtype": "get_settings" }), Pending::Settings)
             .await;
+        self.ask_usage().await;
         Ok(())
     }
 
@@ -799,6 +839,19 @@ impl Worker {
                     }
                 }
             }
+            // A Claude Code that cannot say leaves the board without figures.
+            Some(Pending::Usage { reply }) => {
+                let outcome = match refused {
+                    Some(error) => Err(error),
+                    None => {
+                        self.usage.answered(answer.response).await;
+                        Ok(())
+                    }
+                };
+                if let Some(reply) = reply {
+                    let _ = reply.send(outcome);
+                }
+            }
             // The answer to an interrupt, which the result line already tells.
             None => {}
         }
@@ -852,6 +905,27 @@ impl Worker {
             error!(%err, "could not save the size of the context");
         }
         self.changed();
+    }
+
+    /// Asks Claude Code how much of the user's plan is used, unless a manager just did:
+    /// the answer is the same for all of them.
+    async fn ask_usage(&mut self) {
+        if self.usage.due() {
+            let pending = Pending::Usage { reply: None };
+            self.request(PlanUsage::request(), pending).await;
+        }
+    }
+
+    /// As `ask_usage`, for a route that waits for the answer and has checked that it is
+    /// time to ask. Starts Claude Code if it is not running.
+    async fn ask_usage_for(&mut self, reply: Reply) {
+        match self.awake().await {
+            Ok(()) => {
+                let pending = Pending::Usage { reply: Some(reply) };
+                self.request(PlanUsage::request(), pending).await;
+            }
+            Err(message) => drop(reply.send(Err(message))),
+        }
     }
 
     /// Lets go of Claude Code, which ends its process and with it its subagents, and of
@@ -946,6 +1020,7 @@ impl Worker {
                 }
             }
             Output::ControlResponse { response } => self.answered(response).await,
+            Output::RateLimitEvent { rate_limit_info } => self.usage.noticed(rate_limit_info).await,
             // What a subagent writes is not part of the manager's conversation.
             Output::Assistant {
                 message,
@@ -1059,6 +1134,7 @@ impl Worker {
                 if self.replied {
                     self.ask_context().await;
                 }
+                self.ask_usage().await;
             }
             _ => {}
         }
@@ -1490,6 +1566,10 @@ enum Output {
         is_error: bool,
         result: Option<String>,
     },
+    // Written during a turn when what Claude Code knows of the plan's limits changed.
+    RateLimitEvent {
+        rate_limit_info: RateLimitInfo,
+    },
     #[serde(other)]
     Other,
 }
@@ -1606,8 +1686,10 @@ mod tests {
     use std::time::Duration;
 
     use spool_api::chat::SubagentStatus;
+    use spool_api::usage::UsageView;
     use spool_core::settings::Settings;
     use spool_core::tasks::NewTask;
+    use spool_core::usage::UsageService;
 
     use super::*;
 
@@ -1617,6 +1699,7 @@ mod tests {
         managers: Managers,
         tasks: TaskService,
         settings: SettingsService,
+        limits: UsageService,
     }
 
     impl Rig {
@@ -1648,11 +1731,14 @@ mod tests {
         let tasks = TaskService::new(pool.clone());
         let settings = SettingsService::new(pool.clone());
         let folders = Folders::new(config, tasks.clone(), settings.clone());
-        let managers = Managers::new(folders, ChatService::new(pool), Events::new());
+        let limits = UsageService::new(pool.clone());
+        let usage = PlanUsage::new(limits.clone(), Events::new());
+        let managers = Managers::new(folders, ChatService::new(pool), Events::new(), usage);
         Rig {
             managers,
             tasks,
             settings,
+            limits,
         }
     }
 
@@ -1718,10 +1804,17 @@ mod tests {
         assert_eq!(view.model.as_deref(), Some("claude-test-2"));
     }
 
+    /// A plan usage kept in a database of its own, for the tests that are not about it.
+    async fn usage_elsewhere() -> PlanUsage {
+        let dir = std::env::temp_dir().join(format!("spool-test-{}", Uuid::new_v4()));
+        let pool = spool_core::db::open(&dir.join("spool.db")).await.unwrap();
+        PlanUsage::new(UsageService::new(pool), Events::new())
+    }
+
     /// The same manager after a restart of spoold, which keeps nothing but the database.
     async fn restarted(manager: &Manager) -> Manager {
         let (folders, chat) = (manager.folders.clone(), manager.chat.clone());
-        let managers = Managers::new(folders, chat, Events::new());
+        let managers = Managers::new(folders, chat, Events::new(), usage_elsewhere().await);
         managers.get(manager.scope).await.unwrap()
     }
 
@@ -1811,6 +1904,113 @@ mod tests {
             restarted(&manager).await.view().await.unwrap().context,
             None
         );
+    }
+
+    /// Each limit's label, the percentage used and whether it is reached.
+    fn limits(view: &UsageView) -> Vec<(&str, Option<f64>, bool)> {
+        let limits = view.limits.iter();
+        limits
+            .map(|limit| (limit.label.as_str(), limit.used, limit.reached))
+            .collect()
+    }
+
+    /// The plan's usage once the session's limit is used to `used` percent.
+    async fn usage_eventually(usage: &PlanUsage, used: f64) -> UsageView {
+        for _ in 0..200 {
+            let view = usage.view().await.unwrap();
+            if view.limits.first().and_then(|limit| limit.used) == Some(used) {
+                return view;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the plan's usage never reached the expected state");
+    }
+
+    #[tokio::test]
+    async fn the_plans_usage_is_read_when_claude_code_starts_and_as_it_works() {
+        let rig = managers_running(FAKE_CLAUDE).await;
+        let usage = &rig.managers.usage;
+        let root = rig.managers.get(Scope::Root).await.unwrap();
+        assert_eq!(usage.view().await.unwrap(), UsageView::default());
+
+        // Starting Claude Code is enough.
+        root.commands().await.unwrap();
+        let view = usage_eventually(usage, 12.5).await;
+        assert_eq!(
+            limits(&view),
+            [
+                ("Session", Some(12.5), false),
+                ("Week", Some(40.0), false),
+                ("Week (Test)", Some(2.5), false),
+            ]
+        );
+
+        // A turn says how the limits moved.
+        root.say("hello".into()).await.unwrap();
+        let view = usage_eventually(usage, 14.0).await;
+        assert_eq!(
+            limits(&view),
+            [
+                ("Session", Some(14.0), false),
+                ("Week", Some(41.0), false),
+                ("Week (Test)", Some(2.5), false),
+            ]
+        );
+
+        // Shown after a restart of spoold, which keeps nothing but the database.
+        let restarted = PlanUsage::new(rig.limits.clone(), Events::new());
+        assert_eq!(restarted.view().await.unwrap(), view);
+    }
+
+    #[tokio::test]
+    async fn a_reached_limit_is_reported() {
+        let rig = managers_running(FAKE_CLAUDE).await;
+        let root = rig.managers.get(Scope::Root).await.unwrap();
+
+        root.say("use it all".into()).await.unwrap();
+        let view = usage_eventually(&rig.managers.usage, 100.0).await;
+
+        assert_eq!(
+            limits(&view)[..2],
+            [("Session", Some(100.0), true), ("Week", Some(41.0), false),]
+        );
+        let chat = eventually(&root, |view| !view.busy).await;
+        assert_eq!(chat.error.as_deref(), Some("You have hit your limit."));
+    }
+
+    #[tokio::test]
+    async fn the_plans_usage_is_asked_for_on_demand_but_not_time_and_again() {
+        let rig = managers_running(FAKE_CLAUDE).await;
+
+        // Claude Code is started for it, and the answer is waited for.
+        rig.managers.refresh_usage().await;
+        let view = rig.managers.usage.view().await.unwrap();
+        assert_eq!(view.limits.len(), 3);
+        let root = rig.managers.get(Scope::Root).await.unwrap();
+        let chat = root.view().await.unwrap();
+        assert!(chat.messages.is_empty() && !chat.busy);
+
+        // Asked a moment ago: what is kept is served as it is.
+        rig.limits.replace(&[]).await.unwrap();
+        rig.managers.refresh_usage().await;
+        assert_eq!(
+            rig.managers.usage.view().await.unwrap(),
+            UsageView::default()
+        );
+    }
+
+    #[tokio::test]
+    async fn the_plans_usage_stays_as_it_was_without_claude_code() {
+        let rig = managers_running("/nonexistent/claude").await;
+
+        rig.managers.refresh_usage().await;
+
+        assert_eq!(
+            rig.managers.usage.view().await.unwrap(),
+            UsageView::default()
+        );
+        let root = rig.managers.get(Scope::Root).await.unwrap();
+        assert_eq!(root.view().await.unwrap().error, None);
     }
 
     #[tokio::test]

@@ -112,6 +112,25 @@ export interface ContextUsage {
   window: number
 }
 
+// How much of the user's Claude plan is used, as Claude Code last reported it.
+export interface UsageView {
+  // Empty until Claude Code has reported, and for an account without plan limits.
+  limits: LimitView[]
+}
+
+export interface LimitView {
+  // Claude Code's name for the limit, such as "five_hour".
+  name: string
+  // The name to show, such as "Session" or "Week".
+  label: string
+  // Percent of the limit used; null when not known, as after its reset time has passed.
+  used: number | null
+  resets_at: string | null
+  reached: boolean
+  // When Claude Code reported this.
+  read_at: string
+}
+
 // A subagent the manager started. It is not part of the conversation.
 export interface Subagent {
   id: string
@@ -251,6 +270,8 @@ export const api = {
   commands: (task: number | null) => request<CommandsView>('GET', scoped('/chat/commands', task)),
   setModel: (model: string, task: number | null) =>
     request<void>('POST', scoped('/chat/model', task), { model }),
+  // spoold has Claude Code read it again when what it has is over a minute old.
+  usage: () => request<UsageView>('GET', '/usage'),
 }
 
 export interface StreamHandlers {
@@ -259,17 +280,20 @@ export interface StreamHandlers {
   onChat: (taskId: number | null) => void
   // The next piece of the reply a manager is writing.
   onDelta: (taskId: number | null, text: string) => void
+  onUsage: () => void
   onDown: () => void
 }
 
-// Follows spoold's event stream. `onBoard` and `onChat` are also called when the stream
+// Follows spoold's event stream. `onBoard`, `onChat` and `onUsage` are also called when the stream
 // connects or reconnects, since changes may have been missed; the browser reconnects by itself.
 export function subscribe(handlers: StreamHandlers): () => void {
   const source = new EventSource(BASE_URL + '/events')
   source.addEventListener('open', () => {
     handlers.onBoard()
     handlers.onChat(null)
+    handlers.onUsage()
   })
+  source.addEventListener('usage_changed', handlers.onUsage)
   source.addEventListener('board_changed', handlers.onBoard)
   source.addEventListener('chat_changed', (event) => handlers.onChat(JSON.parse(event.data).task_id))
   source.addEventListener('chat_delta', (event) => {
