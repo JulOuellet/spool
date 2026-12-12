@@ -1,47 +1,78 @@
-# Svelte + TS + Vite
+# spool desktop app
 
-This template should help get you started developing with Svelte and TypeScript in Vite.
+The app you use spool through: the board, the queue, the chats with the
+managers and their terminals. It is a Svelte 5 frontend built with Vite and
+shown in an Electron window.
 
-## Recommended IDE Setup
+It is a client of [`spoold`](../../crates/spoold/README.md)'s HTTP API and
+holds no data of its own, apart from a few interface preferences in the
+browser's local storage (the chat's width, unsent drafts). spoold must be
+running.
 
-[VS Code](https://code.visualstudio.com/) + [Svelte](https://marketplace.visualstudio.com/items?itemName=svelte.svelte-vscode).
+## Scripts
 
-## Need an official Svelte framework?
+Run from this folder. Node.js and the `electron` binary come from the
+repository's dev shell; `npm install` fetches the rest.
 
-Check out [SvelteKit](https://github.com/sveltejs/kit#readme), which is also powered by Vite. Deploy anywhere with its serverless-first approach and adapt to various platforms, with out of the box support for TypeScript, SCSS, and Less, and easily-added support for mdsvex, GraphQL, PostCSS, Tailwind CSS, and more.
+| Script | Does |
+| --- | --- |
+| `npm run app` | Build the frontend into `dist/`, then open it in Electron |
+| `npm run dev` | Start the Vite dev server on `localhost:5173` (the port is fixed) |
+| `npm run app:dev` | Open an Electron window on the dev server, which must be running |
+| `npm run build` | Build the frontend only |
+| `npm run preview` | Serve the built frontend with Vite |
+| `npm run check` | Type-check the Svelte and TypeScript sources (`svelte-check`, `tsc`) |
 
-## Technical considerations
+`npm run check` needs neither spoold nor a window, so it is the check to run
+after a change. There are no frontend tests.
 
-**Why use this over SvelteKit?**
+## Built mode and dev mode
 
-- It brings its own routing solution which might not be preferable for some users.
-- It is first and foremost a framework that just happens to use Vite under the hood, not a Vite app.
+`electron/main.cjs` is the whole Electron side: one window.
 
-This template contains as little as possible to get started with Vite + TypeScript + Svelte, while taking into account the developer experience with regards to HMR and intellisense. It demonstrates capabilities on par with the other `create-vite` templates and is a good starting point for beginners dipping their toes into a Vite + Svelte project.
+- Built (`npm run app`): the window loads `spool://app/`. The `spool` scheme is
+  registered by the shell and serves the files of `dist/`. A scheme of its own
+  gives the app an origin that spoold can recognise; a `file://` page has none.
+- Dev (`npm run app:dev`): the window loads `http://localhost:5173`, with hot
+  reloading.
 
-Should you later need the extended capabilities and extensibility provided by SvelteKit, the template has been structured similarly to SvelteKit so that it is easy to migrate.
+spoold accepts exactly these two origins, for its API and for the terminal
+WebSocket. A page served from any other address is refused.
 
-**Why `global.d.ts` instead of `compilerOptions.types` inside `jsconfig.json` or `tsconfig.json`?**
+## Which spoold
 
-Setting `compilerOptions.types` shuts out all other types not explicitly listed in the configuration. Using triple-slash references keeps the default TypeScript setting of accepting type information from the entire workspace, while also adding `svelte` and `vite/client` type information.
+The app calls `http://127.0.0.1:7878`. `VITE_SPOOL_URL` names another one. Vite
+reads it at build time, so set it on `npm run app` or `npm run dev`:
 
-**Why include `.vscode/extensions.json`?**
-
-Other templates indirectly recommend extensions via the README, but this file allows VS Code to prompt the user to install the recommended extension upon opening the project.
-
-**Why enable `allowJs` in the TS template?**
-
-While `allowJs: false` would indeed prevent the use of `.js` files in the project, it does not prevent the use of JavaScript syntax in `.svelte` files. In addition, it would force `checkJs: false`, bringing the worst of both worlds: not being able to guarantee the entire codebase is TypeScript, and also having worse typechecking for the existing JavaScript. In addition, there are valid use cases in which a mixed codebase may be relevant.
-
-**Why is HMR not preserving my local component state?**
-
-HMR state preservation comes with a number of gotchas! It has been disabled by default in both `svelte-hmr` and `@sveltejs/vite-plugin-svelte` due to its often surprising behavior. You can read the details [here](https://github.com/rixo/svelte-hmr#svelte-hmr).
-
-If you have state that's important to retain within a component, consider creating an external store which would not be replaced by HMR.
-
-```ts
-// store.ts
-// An extremely simple external store
-import { writable } from 'svelte/store'
-export default writable(0)
 ```
+VITE_SPOOL_URL=http://127.0.0.1:7999 npm run app
+```
+
+## Where things are
+
+Everything is in `src/lib/`. `src/App.svelte` only places the board, the chat
+and the settings page.
+
+| Files | Hold |
+| --- | --- |
+| `api.ts` | The HTTP client, the event stream, and the types, mirrored by hand from the `spool-api` crate |
+| `board.svelte.ts` | Store: tasks and items, kept current through the event stream |
+| `Board.svelte`, `TaskNode.svelte`, `ItemNode.svelte`, `AxisNode.svelte` | The canvas (Svelte Flow): tasks as rows on a time axis, items as cards |
+| `layout.ts`, `RouteEdge.svelte` | Placing item cards by dependency depth and routing the edges between them |
+| `TaskMenu.svelte`, `ItemMenu.svelte`, `NewTask.svelte` | Changing and adding tasks and items by hand |
+| `QueueDock.svelte` | The queue, docked at the bottom of the board |
+| `chat.svelte.ts`, `Chat.svelte` | Store and panel for the conversation with one manager at a time |
+| `ToolCall.svelte`, `Subagents.svelte`, `SlashMenu.svelte` | A manager's tool calls and approvals, its running subagents, the slash command list |
+| `drafts.svelte.ts`, `history.svelte.ts` | Each chat's unsent text and images; recalling sent prompts with the arrow keys |
+| `markdown.ts`, `highlight.ts` | Rendering replies: markdown made safe, code highlighted |
+| `Terminal.svelte` | A chat's terminal (xterm.js) over a WebSocket |
+| `usage.svelte.ts`, `PlanUsage.svelte` | The Claude plan's limits and their meters |
+| `Settings.svelte` | The settings page |
+| `coalesce.ts`, `dates.ts`, `focus.ts`, `ConfirmButton.svelte` | Small helpers |
+
+Stores are `*.svelte.ts` files using Svelte 5 runes. The app refetches when
+spoold's event stream says something changed; it does not keep its own copy of
+the truth.
+
+[`AGENTS.md`](../../AGENTS.md) has the details that matter when changing the
+chat or the board, such as how reloads are kept cheap while a manager works.
