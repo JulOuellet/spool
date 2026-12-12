@@ -194,8 +194,9 @@ pub struct SetModel {
     pub model: String,
 }
 
-/// What a manager is doing right now. Managers that have not been spoken to since spoold
-/// started are idle and not listed.
+/// What a manager is doing right now, and whether its chat holds something the user has
+/// not seen. Managers that have not been spoken to since spoold started are idle, and
+/// listed only when their chat is unread.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ManagerStatus {
     /// The task whose manager it is; `null` for the root manager.
@@ -206,6 +207,18 @@ pub struct ManagerStatus {
     pub asking: bool,
     /// The items its running subagents work on, as far as that is known.
     pub items: Vec<i64>,
+    /// What happened in its chat while the user was not reading it; `null` once
+    /// `POST /chat/seen` has said that the user did.
+    pub unread: Option<Unread>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Unread {
+    /// The manager finished a turn.
+    Finished,
+    /// A turn ended in an error.
+    Failed,
 }
 
 /// Payload of the `chat_changed` event: whose conversation changed.

@@ -85,6 +85,7 @@ pub fn router(state: AppState) -> Router {
             state.clone(),
             announce_changes,
         ))
+        .merge(routes::chat::unannounced())
         .with_state(state)
         .layer(cors())
 }

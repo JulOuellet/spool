@@ -37,6 +37,12 @@ pub fn router() -> Router<AppState> {
         .route("/chat/model", post(set_model))
 }
 
+// Kept apart to be left out of the layer that announces a change of the board: seeing a
+// chat changes nothing there, and `Managers::seen` announces what it did change.
+pub fn unannounced() -> Router<AppState> {
+    Router::new().route("/chat/seen", post(seen))
+}
+
 // Starts the manager's Claude Code when it is not running, to ask it.
 async fn commands(
     State(state): State<AppState>,
@@ -65,8 +71,18 @@ async fn view(
     Ok(Json(manager.view().await?))
 }
 
-async fn statuses(State(managers): State<Managers>) -> Json<Vec<ManagerStatus>> {
-    Json(managers.statuses().await)
+async fn statuses(State(managers): State<Managers>) -> Result<Json<Vec<ManagerStatus>>, ApiError> {
+    Ok(Json(managers.statuses().await?))
+}
+
+// The user has the chat in front of them. Starts no manager.
+async fn seen(
+    State(state): State<AppState>,
+    Query(scope): Query<ChatScope>,
+) -> Result<StatusCode, ApiError> {
+    let scope = scope_of(&state.tasks, scope).await?;
+    state.managers.seen(scope).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 // Accepted, not done: the reply arrives later through the event stream.
@@ -156,9 +172,13 @@ async fn manager(
     tasks: &TaskService,
     scope: ChatScope,
 ) -> Result<Manager, ApiError> {
-    let scope = match scope.task {
+    let scope = scope_of(tasks, scope).await?;
+    Ok(managers.get(scope).await?)
+}
+
+async fn scope_of(tasks: &TaskService, scope: ChatScope) -> Result<Scope, ApiError> {
+    Ok(match scope.task {
         Some(task) => Scope::Task(tasks.find(&task).await?.id),
         None => Scope::Root,
-    };
-    Ok(managers.get(scope).await?)
+    })
 }

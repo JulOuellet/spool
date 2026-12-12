@@ -260,6 +260,10 @@
       <span class="dot asking" title="Waiting for your answer"></span>
     {:else if status?.busy}
       <span class="dot" title="Working"></span>
+    {:else if status?.unread === 'failed'}
+      <span class="dot failed" title="Ran into an error since you last read it"></span>
+    {:else if status?.unread}
+      <span class="dot unread" title="Finished since you last read it"></span>
     {/if}
   </button>
 {/snippet}
@@ -637,6 +641,16 @@
 
   .dot.asking {
     background: var(--warning);
+    animation: none;
+  }
+
+  .dot.unread {
+    background: var(--accent);
+    animation: none;
+  }
+
+  .dot.failed {
+    background: var(--danger);
     animation: none;
   }
 
