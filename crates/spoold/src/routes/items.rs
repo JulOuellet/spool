@@ -2,10 +2,8 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
-use spool_api::items::{
-    AddDependency, CreateItem, EditItem, Enqueue, ItemView, MoveInQueue, SetStatus, Status,
-};
-use spool_core::items::{self as core, ItemId, ItemService, NewItem, Place};
+use spool_api::items::{AddDependency, CreateItem, EditItem, ItemView, SetStatus, Status};
+use spool_core::items::{self as core, ItemId, ItemService, NewItem};
 
 use crate::error::ApiError;
 use crate::http::AppState;
@@ -20,9 +18,6 @@ pub fn router() -> Router<AppState> {
             "/items/{id}/dependencies/{depends_on}",
             delete(remove_dependency),
         )
-        .route("/queue", get(queue))
-        .route("/queue/{id}", put(enqueue).delete(unqueue))
-        .route("/queue/{id}/position", put(move_in_queue))
 }
 
 type ItemResult = Result<Json<ItemView>, ApiError>;
@@ -34,7 +29,6 @@ async fn create(
     let new = NewItem {
         title: body.title,
         task: body.task,
-        queue: body.queue,
     };
     let item = items.create(new).await?;
     Ok((StatusCode::CREATED, Json(item_view(item))))
@@ -42,11 +36,6 @@ async fn create(
 
 async fn list(State(items): State<ItemService>) -> Result<Json<Vec<ItemView>>, ApiError> {
     let items = items.list().await?;
-    Ok(Json(items.into_iter().map(item_view).collect()))
-}
-
-async fn queue(State(items): State<ItemService>) -> Result<Json<Vec<ItemView>>, ApiError> {
-    let items = items.queue().await?;
     Ok(Json(items.into_iter().map(item_view).collect()))
 }
 
@@ -80,32 +69,6 @@ async fn remove(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn enqueue(
-    State(items): State<ItemService>,
-    Path(id): Path<i64>,
-    Json(body): Json<Enqueue>,
-) -> ItemResult {
-    let place = body.position.map_or(Place::End, Place::At);
-    let item = items
-        .enqueue(ItemId(id), body.note.as_deref(), place)
-        .await?;
-    Ok(Json(item_view(item)))
-}
-
-async fn unqueue(State(items): State<ItemService>, Path(id): Path<i64>) -> ItemResult {
-    let item = items.unqueue(ItemId(id)).await?;
-    Ok(Json(item_view(item)))
-}
-
-async fn move_in_queue(
-    State(items): State<ItemService>,
-    Path(id): Path<i64>,
-    Json(body): Json<MoveInQueue>,
-) -> ItemResult {
-    let item = items.move_in_queue(ItemId(id), body.position).await?;
-    Ok(Json(item_view(item)))
-}
-
 async fn add_dependency(
     State(items): State<ItemService>,
     Path(id): Path<i64>,
@@ -133,8 +96,6 @@ fn item_view(item: core::Item) -> ItemView {
         task_id: item.task_id.map(|id| id.0),
         title: item.title,
         status: status_view(item.status),
-        queue_pos: item.queue_pos,
-        queue_note: item.queue_note,
         depends_on: item.depends_on.into_iter().map(|id| id.0).collect(),
         created_at: item.created_at,
         updated_at: item.updated_at,
