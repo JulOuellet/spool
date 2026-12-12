@@ -36,7 +36,8 @@ export const chat = $state({
   // Whose conversation is shown: a task's id, or null for the root manager.
   task: null as number | null,
   ...blank(),
-  // What every running manager is doing, for the markers on chats and tasks.
+  // What every manager is doing and which chats are unread, for the markers on chats and
+  // tasks.
   statuses: [] as ManagerStatus[],
   open: true,
   // What the panel shows: the conversation with the manager, or a shell in its folder.
@@ -46,6 +47,32 @@ export const chat = $state({
   width: Number(localStorage.getItem(WIDTH_KEY)) || DEFAULT_WIDTH,
   // Counts the times a chat was chosen; the board moves to its task each time.
   selections: 0,
+  // Whether the window has the user's attention: visible and focused.
+  attended: attended(),
+})
+
+function attended(): boolean {
+  return document.visibilityState === 'visible' && document.hasFocus()
+}
+
+const attend = () => (chat.attended = attended())
+window.addEventListener('focus', attend)
+window.addEventListener('blur', attend)
+document.addEventListener('visibilitychange', attend)
+
+// A chat is unread from the moment its manager finishes until the user reads it. spoold
+// keeps the mark and cannot know which chat is in front of the user, so it is told: when
+// the shown conversation has a mark, be it new or from before the chat was opened, the
+// panel showed the terminal or the window was away.
+$effect.root(() => {
+  $effect(() => {
+    const reading = chat.open && chat.mode === 'chat' && chat.attended
+    const status = reading ? statusOf(chat.task) : undefined
+    if (!status?.unread) return
+    // Gone at once here; spoold's answer would only come with the next reload.
+    status.unread = null
+    api.seen(chat.task).catch(() => {})
+  })
 })
 
 // How often the shown conversation is reloaded while its manager keeps announcing changes.

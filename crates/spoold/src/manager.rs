@@ -16,10 +16,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use spool_api::chat::{
     ApprovalView, ChatView, CommandView, CommandsView, ContextView, ManagerStatus, MessageView,
-    ModelView, Role as ApiRole, ToolCall as ApiToolCall,
+    ModelView, Role as ApiRole, ToolCall as ApiToolCall, Unread as ApiUnread,
 };
 use spool_core::chat::{
-    self, ChatService, ContextUsage, ManagerModel, Message, NewImage, Role, Scope, ToolCall,
+    self, ChatService, ContextUsage, ManagerModel, Message, NewImage, Role, Scope, ToolCall, Unread,
 };
 use spool_core::items::{ItemId, ItemService};
 use spool_core::requests::{Raiser, Request};
@@ -226,10 +226,13 @@ impl Managers {
         Ok(())
     }
 
-    /// What every started manager is doing.
-    pub async fn statuses(&self) -> Vec<ManagerStatus> {
+    /// What every started manager is doing, and which chats hold something the user has
+    /// not seen. Those marks are stored, so a chat may have one from before spoold
+    /// started, without its manager being started.
+    pub async fn statuses(&self) -> spool_core::Result<Vec<ManagerStatus>> {
+        let mut unread: HashMap<_, _> = self.chat.unread().await?.into_iter().collect();
         let started = self.started.lock().await;
-        started
+        let mut statuses: Vec<_> = started
             .iter()
             .map(|(scope, manager)| {
                 let state = lock(&manager.state);
@@ -243,9 +246,27 @@ impl Managers {
                         .iter()
                         .map(|id| id.0)
                         .collect(),
+                    unread: unread.remove(scope).map(api_unread),
                 }
             })
-            .collect()
+            .collect();
+        statuses.extend(unread.into_iter().map(|(scope, unread)| ManagerStatus {
+            task_id: scope.task_id().map(|id| id.0),
+            busy: false,
+            asking: false,
+            items: Vec::new(),
+            unread: Some(api_unread(unread)),
+        }));
+        Ok(statuses)
+    }
+
+    /// To be called when the user has the scope's chat in front of them: what was unread
+    /// in it no longer is.
+    pub async fn seen(&self, scope: Scope) -> spool_core::Result<()> {
+        if self.chat.mark_seen(scope).await? {
+            self.events.chat_changed(scope);
+        }
+        Ok(())
     }
 
     pub fn folders(&self) -> &Folders {
@@ -654,7 +675,7 @@ impl Worker {
                 },
                 line = next_line(&mut self.claude) => match line {
                     Ok(Some(line)) => self.read(&line).await,
-                    Ok(None) | Err(_) => self.stopped(),
+                    Ok(None) | Err(_) => self.stopped().await,
                 },
                 () = due(self.progress_due) => self.changed(),
             }
@@ -687,7 +708,11 @@ impl Worker {
         };
         let session = match saved.await {
             Ok(session) => session,
-            Err(err) => return self.fail(format!("Could not save the message: {err}")),
+            Err(err) => {
+                return self
+                    .fail(format!("Could not save the message: {err}"))
+                    .await;
+            }
         };
         {
             let mut state = lock(&self.state);
@@ -698,7 +723,7 @@ impl Worker {
         self.changed();
 
         if let Err(message) = self.wake(&session).await {
-            return self.fail(message);
+            return self.fail(message).await;
         }
         let text = match from {
             Sender::Manager(from) => {
@@ -1014,7 +1039,9 @@ impl Worker {
         self.report("My conversation was cleared before I finished.".into());
         // Recorded now, so that it stays the current conversation across a restart.
         if let Err(err) = self.session().await {
-            return self.fail(format!("Could not start a new conversation: {err}"));
+            return self
+                .fail(format!("Could not start a new conversation: {err}"))
+                .await;
         }
         self.changed();
     }
@@ -1180,13 +1207,24 @@ impl Worker {
                 self.changed();
             }
             Output::Result { is_error, result } => {
+                // A turn the user stopped ends as an error, which it is not to them.
+                let stopped = std::mem::take(&mut lock(&self.state).stopping);
+                // Stopping was the user's own doing, so it leaves nothing to tell them.
+                // Marked before the manager shows as idle, so that whoever sees it idle
+                // sees the mark too.
+                if !stopped {
+                    let unread = if is_error {
+                        Unread::Failed
+                    } else {
+                        Unread::Finished
+                    };
+                    self.mark(unread).await;
+                }
                 let outcome = {
                     let mut state = lock(&self.state);
                     state.busy = false;
                     state.draft.clear();
                     state.approval = None;
-                    // A turn the user stopped ends as an error, which it is not to them.
-                    let stopped = std::mem::take(&mut state.stopping);
                     // Claude Code stops them with the turn and says so; this is for one
                     // that would not.
                     if stopped {
@@ -1223,17 +1261,19 @@ impl Worker {
     }
 
     /// Claude Code exited or closed its output.
-    fn stopped(&mut self) {
+    async fn stopped(&mut self) {
         self.end();
         if lock(&self.state).busy {
-            self.fail("The manager stopped unexpectedly. spoold's log may say why.".into());
+            self.fail("The manager stopped unexpectedly. spoold's log may say why.".into())
+                .await;
         } else {
             self.changed();
         }
     }
 
-    fn fail(&mut self, message: String) {
+    async fn fail(&mut self, message: String) {
         error!(%message, "manager");
+        self.mark(Unread::Failed).await;
         self.end();
         {
             let mut state = lock(&self.state);
@@ -1245,6 +1285,17 @@ impl Worker {
         }
         self.changed();
         self.report(format!("I ran into an error: {message}"));
+    }
+
+    /// Leaves a mark on the conversation for the user, who may not be reading it. The
+    /// app clears it when they are.
+    async fn mark(&self, unread: Unread) {
+        let Some(session) = lock(&self.state).session.clone() else {
+            return;
+        };
+        if let Err(err) = self.chat.mark_unread(&session.id, unread).await {
+            error!(%err, "could not mark a conversation as unread");
+        }
     }
 
     async fn record(&mut self, role: Role, body: &str) {
@@ -1287,7 +1338,7 @@ impl Worker {
 
     async fn write(&mut self, message: Value) {
         let Some(claude) = &mut self.claude else {
-            return self.fail("The manager is not running.".into());
+            return self.fail("The manager is not running.".into()).await;
         };
         let line = format!("{message}\n");
         let written = async {
@@ -1295,7 +1346,8 @@ impl Worker {
             claude.input.flush().await
         };
         if let Err(err) = written.await {
-            self.fail(format!("Could not reach the manager: {err}"));
+            self.fail(format!("Could not reach the manager: {err}"))
+                .await;
         }
     }
 
@@ -1584,6 +1636,13 @@ fn choices(hint: &str) -> Vec<String> {
         options.into_iter().map(str::to_owned).collect()
     } else {
         Vec::new()
+    }
+}
+
+fn api_unread(unread: Unread) -> ApiUnread {
+    match unread {
+        Unread::Finished => ApiUnread::Finished,
+        Unread::Failed => ApiUnread::Failed,
     }
 }
 
@@ -1928,12 +1987,18 @@ mod tests {
 
     /// The same manager after a restart of spoold, which keeps nothing but the database.
     async fn restarted(manager: &Manager) -> Manager {
+        let managers = spoold_restarted(manager).await;
+        managers.get(manager.scope).await.unwrap()
+    }
+
+    /// The managers of a spoold started again on the database of `manager`: none is
+    /// started yet.
+    async fn spoold_restarted(manager: &Manager) -> Managers {
         let (folders, chat) = (manager.folders.clone(), manager.chat.clone());
         let database = folders.config().dir.with_file_name("spool.db");
         let items = ItemService::new(spool_core::db::open(&database).await.unwrap());
         let usage = usage_elsewhere().await;
-        let managers = Managers::new(folders, chat, items, Events::new(), usage);
-        managers.get(manager.scope).await.unwrap()
+        Managers::new(folders, chat, items, Events::new(), usage)
     }
 
     #[tokio::test]
@@ -2380,8 +2445,139 @@ mod tests {
         assert!(view.subagents.is_empty());
     }
 
+    async fn unread(managers: &Managers, scope: Scope) -> Option<ApiUnread> {
+        let task_id = scope.task_id().map(|id| id.0);
+        let statuses = managers.statuses().await.unwrap();
+        let status = statuses.iter().find(|status| status.task_id == task_id);
+        status.and_then(|status| status.unread)
+    }
+
+    #[tokio::test]
+    async fn a_finished_turn_leaves_the_chat_unread_until_it_is_seen() {
+        let rig = managers_running(FAKE_CLAUDE).await;
+        let root = rig.managers.get(Scope::Root).await.unwrap();
+        assert_eq!(unread(&rig.managers, Scope::Root).await, None);
+
+        root.say("hello".into()).await.unwrap();
+        eventually(&root, |view| !view.busy && view.messages.len() == 3).await;
+        assert_eq!(
+            unread(&rig.managers, Scope::Root).await,
+            Some(ApiUnread::Finished)
+        );
+
+        rig.managers.seen(Scope::Root).await.unwrap();
+        assert_eq!(unread(&rig.managers, Scope::Root).await, None);
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_failed_is_marked_as_failed() {
+        let rig = managers_running(FAKE_CLAUDE).await;
+        let root = rig.managers.get(Scope::Root).await.unwrap();
+        let failed = Some(ApiUnread::Failed);
+
+        root.say("please crash".into()).await.unwrap();
+        eventually(&root, |view| view.error.is_some()).await;
+        assert_eq!(unread(&rig.managers, Scope::Root).await, failed);
+
+        rig.managers.seen(Scope::Root).await.unwrap();
+        root.say("use it all".into()).await.unwrap();
+        let refused = |view: &ChatView| view.error.as_deref() == Some("You have hit your limit.");
+        eventually(&root, refused).await;
+        assert_eq!(unread(&rig.managers, Scope::Root).await, failed);
+
+        let rig = managers_running("spool-test-no-such-program").await;
+        let root = rig.managers.get(Scope::Root).await.unwrap();
+        root.say("hello".into()).await.unwrap();
+        eventually(&root, |view| view.error.is_some()).await;
+        assert_eq!(unread(&rig.managers, Scope::Root).await, failed);
+    }
+
+    #[tokio::test]
+    async fn a_turn_the_user_stopped_leaves_nothing_unread() {
+        let rig = managers_running(FAKE_CLAUDE).await;
+        let root = rig.managers.get(Scope::Root).await.unwrap();
+
+        root.say("delete the old task".into()).await.unwrap();
+        eventually(&root, |view| view.approval.is_some()).await;
+        root.stop().await.unwrap();
+        eventually(&root, |view| !view.busy).await;
+
+        assert_eq!(unread(&rig.managers, Scope::Root).await, None);
+    }
+
+    #[tokio::test]
+    async fn turns_the_user_did_not_start_are_marked_too() {
+        let rig = managers_running(FAKE_CLAUDE).await;
+        let task = rig.task("export", Some(&new_folder())).await;
+        let scope = Scope::Task(task.id);
+        let root = rig.managers.get(Scope::Root).await.unwrap();
+        let export = rig.managers.get(scope).await.unwrap();
+        let finished = Some(ApiUnread::Finished);
+
+        let asked = export.hear("where are you?".into(), Scope::Root).await;
+        asked.unwrap();
+        eventually(&export, |view| !view.busy && view.messages.len() == 2).await;
+        // The root manager's turn is to hear the answer.
+        eventually(&root, |view| !view.busy && view.messages.len() == 3).await;
+        assert_eq!(unread(&rig.managers, scope).await, finished);
+        assert_eq!(unread(&rig.managers, Scope::Root).await, finished);
+
+        rig.managers.seen(scope).await.unwrap();
+        rig.managers.seen(Scope::Root).await.unwrap();
+        rig.handle("v1 or v2 schema?", Raiser::Manager(scope), Some("v2"))
+            .await;
+        eventually(&export, |view| !view.busy && view.messages.len() == 5).await;
+        assert_eq!(unread(&rig.managers, scope).await, finished);
+        assert_eq!(unread(&rig.managers, Scope::Root).await, None);
+    }
+
+    #[tokio::test]
+    async fn an_unread_chat_is_listed_after_a_restart_though_its_manager_is_not_started() {
+        let rig = managers_running(FAKE_CLAUDE).await;
+        let task = rig.task("export", Some(&new_folder())).await;
+        let scope = Scope::Task(task.id);
+        let export = rig.managers.get(scope).await.unwrap();
+        export.say("hello".into()).await.unwrap();
+        eventually(&export, |view| !view.busy && view.messages.len() == 3).await;
+
+        let managers = spoold_restarted(&export).await;
+        let statuses = managers.statuses().await.unwrap();
+
+        assert_eq!(statuses.len(), 1);
+        assert_eq!(statuses[0].task_id, Some(task.id.0));
+        assert_eq!(statuses[0].unread, Some(ApiUnread::Finished));
+        assert!(!statuses[0].busy && !statuses[0].asking);
+
+        // Seeing it is announced once, and starts no manager.
+        let mut announced = managers.events.counter();
+        managers.seen(scope).await.unwrap();
+        managers.seen(scope).await.unwrap();
+        assert_eq!(announced(), 1);
+        assert!(managers.statuses().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn clearing_a_chat_leaves_nothing_unread() {
+        let rig = managers_running(FAKE_CLAUDE).await;
+        let root = rig.managers.get(Scope::Root).await.unwrap();
+        root.say("hello".into()).await.unwrap();
+        eventually(&root, |view| !view.busy && view.messages.len() == 3).await;
+        assert!(unread(&rig.managers, Scope::Root).await.is_some());
+
+        root.new_conversation().await;
+
+        // The new conversation is recorded a moment after the old one is let go of.
+        for _ in 0..200 {
+            if unread(&rig.managers, Scope::Root).await.is_none() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the cleared chat stayed unread");
+    }
+
     async fn busy(rig: &Rig) -> bool {
-        rig.managers.statuses().await[0].busy
+        rig.managers.statuses().await.unwrap()[0].busy
     }
 
     #[tokio::test]
@@ -2546,7 +2742,7 @@ mod tests {
 
         // By the description, by `spool start 2`, and not at all.
         assert_eq!(items(&view), [Some(1), Some(2), None]);
-        let statuses = rig.managers.statuses().await;
+        let statuses = rig.managers.statuses().await.unwrap();
         assert_eq!(statuses[0].items, [1, 2]);
 
         // An ended subagent keeps its item, which is no longer being worked on.
@@ -2554,7 +2750,7 @@ mod tests {
         let view = eventually(&manager, |view| !view.busy && view.messages.len() == 7).await;
         assert_eq!(items(&view), [Some(1), Some(2), None]);
         assert_eq!(view.subagents[2].status, SubagentStatus::Running);
-        assert!(rig.managers.statuses().await[0].items.is_empty());
+        assert!(rig.managers.statuses().await.unwrap()[0].items.is_empty());
     }
 
     #[tokio::test]
@@ -2745,7 +2941,7 @@ mod tests {
 
         rig.handle("call the bank", Raiser::User, Some("called"))
             .await;
-        assert!(rig.managers.statuses().await.is_empty());
+        assert!(rig.managers.statuses().await.unwrap().is_empty());
 
         rig.handle("v1 or v2 schema?", by_export, Some("v2")).await;
         let export = rig.managers.get(Scope::Task(task.id)).await.unwrap();

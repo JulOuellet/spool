@@ -170,6 +170,30 @@ root manager for the whole board and one manager per task; a chat's scope is
   for the markers in the app. There, busy also covers a manager whose turn is over but
   which has a subagent running; `busy` in `GET /chat` is the turn alone, so the user can
   still write to it.
+- Unread chats: a chat whose manager finished while the user was not reading it is
+  marked until they do, on its entry in the chat list (a dot) and on its task on the
+  board (a badge, also on the zoomed-out card).
+  - The mark is the `unread` column of the scope's current conversation in
+    `chat_sessions`: `finished`, `failed` or null (`Unread` in `spool-core/src/chat.rs`).
+    It is stored, so it holds across restarts of spoold and of the app, and a new
+    conversation (Clear, a changed folder) has none.
+  - The worker sets it at the end of every turn (`mark` in `manager.rs`), whoever
+    started the turn: the user, another manager, the queue, or Claude Code itself after
+    a background subagent. A turn that ended in an error, a crash of Claude Code or a
+    Claude Code that could not start is `failed`. A turn the user stopped leaves no
+    mark. It is set before the manager shows as idle.
+  - spoold cannot know which chat is in front of the user, so the app says so:
+    `POST /chat/seen` clears the mark and starts no manager. The app calls it whenever
+    the chat being read has a mark (an effect in `chat.svelte.ts`). Being read means:
+    the selected chat, with the panel open and on the conversation rather than the
+    terminal, in a window that is visible and focused (`chat.attended`). So the shown
+    chat is marked too while the window is away, until the user comes back.
+  - `GET /chat/status` carries it (`unread`), also for a chat whose manager was not
+    started since spoold started, which is then listed as idle.
+  - In the markers, asking comes first, then busy, then failed and unread.
+  - `POST /chat/seen` is kept out of the layer that emits `board_changed`
+    (`routes::chat::unannounced`); it emits `chat_changed`, and only when there was a
+    mark to clear.
 - Subagents (`spoold/src/manager/subagents.rs`, `Subagents.svelte`): each one the manager
   starts with Claude Code's `Agent` tool is a box above the chat input, with its
   description, running time, token count and, when opened, its latest steps. They live
@@ -224,7 +248,7 @@ root manager for the whole board and one manager per task; a chat's scope is
 - Routes, all taking `?task=<ref or id>` for a task's manager: `GET /chat`,
   `POST /chat/messages`, `POST /chat/approval`, `POST /chat/stop` (interrupt the
   reply in progress), `POST /chat/conversations` (start a new one), `GET /chat/commands`,
-  `POST /chat/model`; and `GET /chat/images/{id}`, which takes no task. The `chat_changed` and `chat_delta` events carry
+  `POST /chat/model`, `POST /chat/seen`; and `GET /chat/images/{id}`, which takes no task. The `chat_changed` and `chat_delta` events carry
   `task_id` (`null` for the root manager).
 
 ## Terminals

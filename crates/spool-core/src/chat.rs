@@ -114,6 +114,17 @@ impl Scope {
     }
 }
 
+/// What the user has not seen yet in a conversation they were not reading.
+// Must match the CHECK constraint on chat_sessions.unread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type)]
+#[sqlx(rename_all = "snake_case")]
+pub enum Unread {
+    /// The manager finished a turn.
+    Finished,
+    /// A turn ended in an error.
+    Failed,
+}
+
 /// One conversation with a manager.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct Session {
@@ -235,6 +246,29 @@ impl ChatService {
     pub async fn save_context(&self, session_id: &str, context: ContextUsage) -> Result<()> {
         let mut conn = self.pool.acquire().await?;
         Ok(update_context(&mut conn, session_id, context).await?)
+    }
+
+    /// Marks the conversation as holding something the user has not seen. A later mark
+    /// replaces an earlier one.
+    pub async fn mark_unread(&self, session_id: &str, unread: Unread) -> Result<()> {
+        let mut conn = self.pool.acquire().await?;
+        Ok(update_unread(&mut conn, session_id, unread).await?)
+    }
+
+    /// Clears the mark of the scope's current conversation. Says whether there was one.
+    pub async fn mark_seen(&self, scope: Scope) -> Result<bool> {
+        let mut conn = self.pool.acquire().await?;
+        Ok(clear_unread(&mut conn, scope.task_id()).await?)
+    }
+
+    /// The scopes whose current conversation holds something the user has not seen.
+    pub async fn unread(&self) -> Result<Vec<(Scope, Unread)>> {
+        let mut conn = self.pool.acquire().await?;
+        let marks = list_unread(&mut conn).await?;
+        Ok(marks
+            .into_iter()
+            .map(|(task, unread)| (task.map_or(Scope::Root, Scope::Task), unread))
+            .collect())
     }
 
     /// What the scope's manager runs on, as far as it was ever saved.
@@ -426,6 +460,39 @@ async fn update_context(
     Ok(())
 }
 
+async fn update_unread(
+    conn: &mut SqliteConnection,
+    session_id: &str,
+    unread: Unread,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE chat_sessions SET unread = ? WHERE id = ?")
+        .bind(unread)
+        .bind(session_id)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+async fn clear_unread(conn: &mut SqliteConnection, task_id: Option<TaskId>) -> sqlx::Result<bool> {
+    let cleared = sqlx::query(
+        "UPDATE chat_sessions SET unread = NULL WHERE unread IS NOT NULL \
+         AND rowid = (SELECT max(rowid) FROM chat_sessions WHERE task_id IS ?)",
+    )
+    .bind(task_id)
+    .execute(conn)
+    .await?;
+    Ok(cleared.rows_affected() > 0)
+}
+
+async fn list_unread(conn: &mut SqliteConnection) -> sqlx::Result<Vec<(Option<TaskId>, Unread)>> {
+    sqlx::query_as(
+        "SELECT task_id, unread FROM chat_sessions AS current WHERE unread IS NOT NULL \
+         AND rowid = (SELECT max(rowid) FROM chat_sessions WHERE task_id IS current.task_id)",
+    )
+    .fetch_all(conn)
+    .await
+}
+
 async fn find_model(
     conn: &mut SqliteConnection,
     task_id: Option<TaskId>,
@@ -580,6 +647,47 @@ mod tests {
     async fn current_id(chat: &ChatService, scope: Scope) -> Option<String> {
         let session = chat.current_session(scope).await.unwrap();
         session.map(|session| session.id)
+    }
+
+    #[tokio::test]
+    async fn a_conversation_stays_unread_until_it_is_seen() {
+        let (chat, tasks) = services().await;
+        let export = Scope::Task(task(&tasks, "export").await);
+        chat.start_session(Scope::Root, "root-1").await.unwrap();
+        chat.start_session(export, "export-1").await.unwrap();
+        assert_eq!(chat.unread().await.unwrap(), []);
+        assert!(!chat.mark_seen(export).await.unwrap());
+
+        chat.mark_unread("root-1", Unread::Finished).await.unwrap();
+        chat.mark_unread("export-1", Unread::Finished)
+            .await
+            .unwrap();
+        chat.mark_unread("export-1", Unread::Failed).await.unwrap();
+        let mut unread = chat.unread().await.unwrap();
+        unread.sort_by_key(|(scope, _)| scope.task_id().map(|id| id.0));
+        assert_eq!(
+            unread,
+            [(Scope::Root, Unread::Finished), (export, Unread::Failed)]
+        );
+
+        assert!(chat.mark_seen(export).await.unwrap());
+        assert!(!chat.mark_seen(export).await.unwrap());
+        assert_eq!(
+            chat.unread().await.unwrap(),
+            [(Scope::Root, Unread::Finished)]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_new_conversation_has_nothing_unread() {
+        let (chat, _) = services().await;
+        chat.start_session(Scope::Root, "first").await.unwrap();
+        chat.mark_unread("first", Unread::Finished).await.unwrap();
+
+        chat.start_session(Scope::Root, "second").await.unwrap();
+
+        assert_eq!(chat.unread().await.unwrap(), []);
+        assert!(!chat.mark_seen(Scope::Root).await.unwrap());
     }
 
     #[tokio::test]

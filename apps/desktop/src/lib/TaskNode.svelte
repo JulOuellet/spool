@@ -40,16 +40,29 @@
   const progress = $derived(items.length === 0 ? 0 : (done / items.length) * 100)
 </script>
 
+<!-- What the task's manager is up to, or left unread in its chat. -->
+{#snippet marker()}
+  {#if manager?.asking}
+    <span class="manager asking" title="Its manager is waiting for your answer">needs you</span>
+  {:else if manager?.busy}
+    <span class="manager" title="Its manager is working">working</span>
+  {:else if manager?.unread === 'failed'}
+    <span class="manager failed" title="Its manager ran into an error; open its chat to read">
+      failed
+    </span>
+  {:else if manager?.unread}
+    <span class="manager unread" title="Its manager finished; open its chat to read">
+      unread
+    </span>
+  {/if}
+{/snippet}
+
 {#if task}
   <div class="task" class:done={task.done} style:--task={taskColor(id)}>
     <header>
       <span class="key">{task.key}</span>
       <span class="name">{task.title}</span>
-      {#if manager?.asking}
-        <span class="manager asking" title="Its manager is waiting for your answer">needs you</span>
-      {:else if manager?.busy}
-        <span class="manager" title="Its manager is working">working</span>
-      {/if}
+      {@render marker()}
       <button
         class="more nodrag"
         aria-expanded={ui.selected === id}
@@ -68,6 +81,7 @@
     <div class="summary">
       <div class="top">
         <span class="key">{task.key}</span>
+        {@render marker()}
         <span class="due {urgency}">{dueText}</span>
       </div>
       <div class="name">{task.title}</div>
@@ -176,6 +190,18 @@
     animation: none;
   }
 
+  .manager.unread {
+    color: var(--accent);
+    border-color: color-mix(in oklab, var(--accent) 50%, transparent);
+    animation: none;
+  }
+
+  .manager.failed {
+    color: var(--danger);
+    border-color: color-mix(in oklab, var(--danger) 50%, transparent);
+    animation: none;
+  }
+
   @keyframes working {
     50% {
       opacity: 0.45;
@@ -237,6 +263,11 @@
     display: flex;
     align-items: baseline;
     font-size: 28px;
+  }
+
+  .top .manager {
+    margin-left: 0.6rem;
+    font-size: 24px;
   }
 
   .summary .name {

@@ -212,6 +212,9 @@ export interface ManagerStatus {
   asking: boolean
   // The items its running subagents work on.
   items: number[]
+  // What happened in its chat while the user was not reading it: a turn that finished, or
+  // one that failed. Null once spoold was told the chat was seen.
+  unread: 'finished' | 'failed' | null
 }
 
 // A partial change to a task: what is left out stays as it is, null clears.
@@ -289,6 +292,8 @@ export const api = {
   answerApproval: (allow: boolean, task: number | null) =>
     request<void>('POST', scoped('/chat/approval', task), { allow }),
   stop: (task: number | null) => request<void>('POST', scoped('/chat/stop', task)),
+  // Says that the user has the chat in front of them, so nothing in it is unread.
+  seen: (task: number | null) => request<void>('POST', scoped('/chat/seen', task)),
   newConversation: (task: number | null) =>
     request<void>('POST', scoped('/chat/conversations', task)),
   // Starts the manager's Claude Code when it is not running, to ask it.
