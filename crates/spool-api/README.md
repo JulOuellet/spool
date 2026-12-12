@@ -10,7 +10,8 @@ converts between core types and these.
 
 | Module | Holds |
 | --- | --- |
-| `items` | `ItemView`, `CreateItem`, `EditItem`, `SetStatus`, `Enqueue`, `MoveInQueue`, `AddDependency` |
+| `items` | `ItemView`, `CreateItem`, `EditItem`, `SetStatus`, `AddDependency` |
+| `requests` | `RequestView`, `CreateRequest`, `HandleRequest`, `MoveRequest`, `Raiser` |
 | `tasks` | `TaskView`, `CreateTask`, `EditTask`, `SetStatus`, `SetDueDate`, `SetDir`, `ListTasks` |
 | `chat` | `ChatView` and its parts (messages, tool calls, approvals, subagents, context), `SendMessage`, `AnswerApproval`, commands and models, `ManagerStatus`, and the `ChatChanged` and `ChatDelta` event payloads |
 | `terminal` | `OpenTerminal` (query of the WebSocket route) and `ClientMessage` (what a client sends over it) |

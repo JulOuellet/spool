@@ -10,12 +10,14 @@ work. The aim is less context switching.
 - **Task**: a piece of work that groups items, such as a Jira epic. It can
   have a short unique ref, a link, a start and a due date, and a folder its
   work happens in. It is open, done or archived.
-- **Item**: one unit of work, usually part of a task. It is `todo`,
+- **Item**: one unit of work, part of a task. It is `todo`,
   `in_progress`, `blocked` or `done`, and may depend on other items of the
   same task.
-- **Queue**: the ordered list of items that need your attention, each with an
-  optional note saying why. Being queued is separate from an item's status.
-  Items without a task are queued when created; others are queued explicitly.
+- **Queue**: the ordered list of what is needed from you. Each entry is a
+  request: something to do ("merge PR #12") or to decide, raised by a manager
+  or by you, and optionally about a task or an item. When you mark a manager's
+  request as handled, with a reply if it was a question, that manager is told
+  and carries on.
 - **Manager**: a Claude Code process that spool keeps running. There is one
   root manager for the whole board and one per task. A task's manager does the
   task's work through subagents and records progress on the board with the
@@ -26,8 +28,9 @@ work. The aim is less context switching.
 - The board is a zoomable canvas. Each task is a row on a time axis, with its
   items as cards laid out in columns by dependency. Tasks, items, statuses,
   dependencies and dates can be changed by hand.
-- The queue is a dock at the bottom of the board. You reorder it and take
-  items out once they are dealt with.
+- The queue is a dock at the bottom of the board. You reorder it, add
+  requests of your own, and mark each one handled once it is dealt with,
+  typing a reply when a manager asked a question.
 - Each manager has a chat, beside the board or filling the window. It shows the
   manager's replies as they are written, its tool calls, and its questions when
   it wants approval for something. Messages can carry images. Typing `/` lists

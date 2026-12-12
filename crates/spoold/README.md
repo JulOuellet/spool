@@ -34,7 +34,7 @@ only.
 | --- | --- |
 | `main.rs` | Startup, configuration from the environment, shutdown |
 | `http.rs` | The router, shared state, CORS, and the layer that announces changes |
-| `routes/` | One file per area: `items` (with the queue), `tasks`, `chat`, `terminal`, `settings`, `usage` |
+| `routes/` | One file per area: `items`, `requests` (the queue), `tasks`, `chat`, `terminal`, `settings`, `usage` |
 | `events.rs` | The event stream |
 | `manager.rs`, `manager/subagents.rs` | The managers and what is known of their subagents |
 | `terminal.rs` | Shells in pseudo-terminals |
@@ -59,9 +59,10 @@ Bodies are JSON, with the types of [`spool-api`](../spool-api/README.md).
 | | `PUT /items/{id}/status` | Set the status |
 | | `POST /items/{id}/dependencies` | Add a dependency |
 | | `DELETE /items/{id}/dependencies/{depends_on}` | Remove one |
-| Queue | `GET /queue` | The queued items, in order |
-| | `PUT`, `DELETE /queue/{id}` | Queue an item or change its note; take it out |
-| | `PUT /queue/{id}/position` | Move a queued item |
+| Queue | `GET`, `POST /queue` | The requests to the user, in order; raise one |
+| | `POST /queue/{id}/handled` | Mark one handled, with an optional reply; the manager who raised it is told |
+| | `DELETE /queue/{id}` | Withdraw one; nobody is told |
+| | `PUT /queue/{id}/position` | Move one |
 | Chat | `GET /chat` | The current conversation with a manager, and its state |
 | | `GET /chat/status` | What each started manager is doing |
 | | `POST /chat/messages` | Send the user's message, with optional images |

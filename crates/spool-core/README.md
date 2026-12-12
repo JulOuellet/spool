@@ -17,7 +17,8 @@ One file per domain in `src/`, with `items.rs` as the blueprint. Each holds:
 
 | Module | Holds |
 | --- | --- |
-| `items` | Items, their statuses and dependencies, and the queue (`ItemService`) |
+| `items` | Items, their statuses and dependencies (`ItemService`) |
+| `requests` | The queue: requests to the user, who raised them and their order (`RequestService`) |
 | `tasks` | Tasks, found by ref or id (`TaskService`) |
 | `chat` | Conversations with managers: sessions, messages, attached images, context usage, a manager's model (`ChatService`, `Scope`) |
 | `settings` | Board-wide settings (`SettingsService`) |

@@ -29,9 +29,9 @@ Items:
 
 | Command | Does |
 | --- | --- |
-| `spool add <title> [--task <task>] [--queue]` | Add an item. Without a task it goes to the end of the queue; with one it is queued only with `--queue`. |
+| `spool add <title> --task <task>` | Add an item to a task |
 | `spool list` | Show every item |
-| `spool start <id>`, `done`, `block`, `todo` | Set an item's status. A done item leaves the queue. |
+| `spool start <id>`, `done`, `block`, `todo` | Set an item's status |
 | `spool edit <id> <title>` | Change an item's title |
 | `spool remove <id>` | Remove an item for good |
 | `spool depend <id> --on <id> [--remove]` | Make an item wait for another item of the same task, or undo that |
@@ -40,9 +40,12 @@ Queue:
 
 | Command | Does |
 | --- | --- |
-| `spool queue` | Show the queue in order |
-| `spool enqueue <id> [--note <why>] [--front \| --at <n>]` | Queue an item, or change the note of a queued one |
-| `spool handled <id>` | Take an item out of the queue; its status stays |
+| `spool queue` | Show the queue: what is needed from the user, in order |
+| `spool ask <what> [--item <id>] [--task <task>] [--front \| --at <n>]` | Raise a queue item: something the user has to do or decide |
+| `spool handled <id> [--reply <answer>]` | As the user: take a queue item out once dealt with, which tells the manager who raised it |
+| `spool withdraw <id>` | Take back a queue item that no longer applies; nobody is told |
+
+Queue items have their own ids, shown by `spool queue`.
 
 There is no command to reorder the queue: that is done by the user in the app.
 
