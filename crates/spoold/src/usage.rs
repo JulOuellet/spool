@@ -101,6 +101,7 @@ pub fn label(name: &str) -> String {
         },
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -13,7 +13,7 @@ const REJECTED: &str = "rejected";
 
 /// What to ask Claude Code. It answers from claude.ai without reaching a model, also
 /// during a turn (`detached`), and leaves out its slow scan of local transcripts.
-pub(in crate::manager) fn request() -> Value {
+pub(super) fn request() -> Value {
     json!({ "subtype": "get_usage", "skip_behaviors": true, "detached": true })
 }
 
@@ -55,10 +55,7 @@ struct ModelWindow {
 
 /// The limits in Claude Code's answer to `request`, which names every limit of the plan.
 /// None when the answer has no figures to replace the kept ones with.
-pub(in crate::manager) fn limits_in_answer(
-    answer: Value,
-    now: DateTime<Utc>,
-) -> Option<Vec<Limit>> {
+pub(super) fn limits_in_answer(answer: Value, now: DateTime<Utc>) -> Option<Vec<Limit>> {
     let answer = match serde_json::from_value::<UsageAnswer>(answer) {
         Ok(answer) => answer,
         Err(err) => {
@@ -110,7 +107,7 @@ fn limits_of(rate_limits: RateLimits, now: DateTime<Utc>) -> Vec<Limit> {
 /// seconds since 1970.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(in crate::manager) struct RateLimitInfo {
+pub(super) struct RateLimitInfo {
     /// Whether requests go through. `rejected` when they do not, because of the limit
     /// that `rate_limit_type` names.
     #[serde(default)]
@@ -140,7 +137,7 @@ struct EventWindow {
 
 /// The limits a `rate_limit_event` line names, which Claude Code writes during a turn
 /// when the figures changed.
-pub(in crate::manager) fn limits_in(info: RateLimitInfo, now: DateTime<Utc>) -> Vec<Limit> {
+pub(super) fn limits_in(info: RateLimitInfo, now: DateTime<Utc>) -> Vec<Limit> {
     let windows = [
         (SESSION, info.unified_windows.five_hour),
         (WEEK, info.unified_windows.seven_day),

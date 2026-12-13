@@ -1,18 +1,15 @@
-//! Managers: Claude Code processes that spoold keeps running and talks to in Claude
-//! Code's streaming JSON mode, one JSON document per line in each direction. There is one
-//! root manager and one manager per task, each started when it is first spoken to.
+//! Managers: agents that spoold keeps running, which are Claude Code processes. There is
+//! one root manager and one manager per task, each started when it is first spoken to.
+//! What is said to an agent and heard from it is in the terms of `agent`; how that travels
+//! is the affair of the adapter there.
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
-use std::io;
-use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use base64::prelude::{BASE64_STANDARD, Engine as _};
 use chrono::Utc;
-use serde_json::{Value, json};
 use spool_api::chat::{
     ApprovalView, ChatView, CommandView, CommandsView, ContextView, ManagerStatus, MessageView,
     ModelView, Role as ApiRole, ToolCall as ApiToolCall, Unread as ApiUnread,
@@ -24,8 +21,6 @@ use spool_core::items::{ItemId, ItemService};
 use spool_core::requests::{Raiser, Request};
 use spool_core::settings::SettingsService;
 use spool_core::tasks::{Task, TaskService};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command as Process};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 use tracing::{error, info, warn};
@@ -37,21 +32,14 @@ use crate::usage::PlanUsage;
 mod agent;
 mod subagents;
 
-use agent::claude;
-use agent::claude::protocol::{
-    Answer, Block, ContextAnswer, ControlRequest, Delta, Offer, Output, StreamEvent,
-};
-use subagents::{Change, Subagents, items_ran};
+use agent::{Agent, Approval, Ask, Event, Launch, Offer, Part, Tool};
+use subagents::{Change, Subagents, described_item, items_ran};
 
 const PROMPT: &str = include_str!("manager_prompt.md");
 const ROOT_PROMPT: &str = include_str!("manager_prompt_root.md");
 const TASK_PROMPT: &str = include_str!("manager_prompt_task.md");
 const NOTES: &str = include_str!("manager_notes.md");
-// `spool` runs without asking, except for deleting a task and changing a setting or a
-// task's folder, which clears chats.
-const SETTINGS: &str = r#"{"permissions":{"allow":["Bash(spool:*)"],"ask":["Bash(spool task delete:*)","Bash(spool settings task-dir:*)","Bash(spool task dir:*)"]}}"#;
 const COMMAND_BUFFER: usize = 16;
-const SUMMARY_LENGTH: usize = 300;
 // A tool can return a whole file or a long log; the chat keeps the beginning.
 const OUTPUT_LENGTH: usize = 20_000;
 // A skill's description can run to a page; the list of commands shows a line of it.
@@ -60,18 +48,7 @@ const DESCRIPTION_LENGTH: usize = 200;
 const ANSWER_TIME: Duration = Duration::from_secs(20);
 // A subagent at work writes several lines a second; clients hear of them this often.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(500);
-// Commands of Claude Code that are not offered: `clear` (and its other names) would start
-// a conversation spoold knows nothing of, so the chat offers its own; the rest are the
-// ones Claude Code 2.1 says only work in a terminal.
-const HIDDEN_COMMANDS: [&str; 7] = [
-    "clear",
-    "reset",
-    "new",
-    "doctor",
-    "color",
-    "focus",
-    "reload-plugins",
-];
+// The chat's own command for a new conversation, offered in place of the agent's.
 const CLEAR: &str = "clear";
 
 pub struct Config {
@@ -363,25 +340,6 @@ enum Sender {
 /// A channel for a single value: unlike `Command`s, the answer goes to one caller.
 type Reply = oneshot::Sender<Result<(), String>>;
 
-/// A request Claude Code has yet to answer.
-enum Pending {
-    Offer,
-    /// The settings in force, which name the model the next reply will come from.
-    Settings,
-    /// How full the conversation's context is.
-    Context,
-    Model {
-        model: String,
-        /// Absent when spoold asks again for the model the user chose earlier.
-        reply: Option<Reply>,
-    },
-    /// How much of the plan is used.
-    Usage {
-        /// Absent when no route waits for the answer.
-        reply: Option<Reply>,
-    },
-}
-
 /// What the routes and the background task both need to see.
 #[derive(Default)]
 struct State {
@@ -411,13 +369,6 @@ struct Session {
     /// Whether Claude Code has saved this conversation, so that it must be resumed
     /// rather than created.
     saved: bool,
-}
-
-struct Approval {
-    request_id: String,
-    tool: String,
-    summary: String,
-    input: Value,
 }
 
 impl Manager {
@@ -458,15 +409,13 @@ impl Manager {
             events,
             usage,
             state: Arc::clone(&state),
-            claude: None,
+            agent: None,
             reports,
             waiting: VecDeque::new(),
             reporting: false,
             progress_due: None,
-            pending: HashMap::new(),
             waking: Vec::new(),
             chosen_model: chosen,
-            replied: false,
         };
         tokio::spawn(worker.run(inbox));
 
@@ -496,12 +445,12 @@ impl Manager {
             draft: state.draft.clone(),
             approval: state.approval.as_ref().map(|approval| ApprovalView {
                 tool: ApiToolCall {
-                    name: approval.tool.clone(),
-                    input: approval.input.clone(),
+                    name: approval.tool.name.clone(),
+                    input: approval.tool.input.clone(),
                     output: None,
                     failed: false,
                 },
-                summary: approval.summary.clone(),
+                summary: approval.tool.summary(),
             }),
             error: state.error.clone(),
             model: state.model.clone(),
@@ -622,7 +571,7 @@ async fn answered(answer: oneshot::Receiver<Result<(), String>>) -> Result<(), R
     outcome.map_err(Refusal::Claude)
 }
 
-/// The background task's side: owns the Claude Code process.
+/// The background task's side: owns the agent, and with it the process.
 struct Worker {
     scope: Scope,
     folders: Folders,
@@ -631,7 +580,7 @@ struct Worker {
     events: Events,
     usage: PlanUsage,
     state: Arc<Mutex<State>>,
-    claude: Option<Claude>,
+    agent: Option<Agent>,
     reports: mpsc::UnboundedSender<Report>,
     /// What other managers and the queue said while this one was busy, and who said it.
     waiting: VecDeque<(String, Sender)>,
@@ -641,24 +590,11 @@ struct Worker {
     /// When clients are next told what the subagents did, if they did anything since
     /// the last time.
     progress_due: Option<Instant>,
-    /// The requests Claude Code has yet to answer, by request id.
-    pending: HashMap<String, Pending>,
     /// Who waits to hear that Claude Code has said what it offers.
     waking: Vec<Reply>,
     /// The model the user chose, asked for again each time Claude Code is started,
     /// since it only holds for the process it was set in. Stored with `State::model`.
     chosen_model: Option<String>,
-    /// Whether a model has answered this Claude Code process. Until then Claude Code
-    /// names the model's whole window as the context's limit, not the one it keeps the
-    /// conversation within (seen with 2.1.337: 1 000 000 tokens, then 400 000).
-    replied: bool,
-}
-
-struct Claude {
-    // Held so that the process is killed when this is dropped.
-    _child: Child,
-    input: ChildStdin,
-    output: Lines<BufReader<ChildStdout>>,
 }
 
 impl Worker {
@@ -677,9 +613,9 @@ impl Worker {
                     Some(Command::Usage { reply }) => self.ask_usage_for(reply).await,
                     None => break,
                 },
-                line = next_line(&mut self.claude) => match line {
-                    Ok(Some(line)) => self.read(&line).await,
-                    Ok(None) | Err(_) => self.stopped().await,
+                event = next_event(&mut self.agent) => match event {
+                    Some(event) => self.heard(event).await,
+                    None => self.stopped().await,
                 },
                 () = due(self.progress_due) => self.changed(),
             }
@@ -735,11 +671,7 @@ impl Worker {
             }
             Sender::User | Sender::Queue => body.trim().to_owned(),
         };
-        self.write(json!({
-            "type": "user",
-            "message": { "role": "user", "content": content(text, &images) },
-        }))
-        .await;
+        self.ask(Ask::Turn { text, images }).await;
     }
 
     /// How a manager is named to another one.
@@ -766,25 +698,12 @@ impl Worker {
         let Some(approval) = lock(&self.state).approval.take() else {
             return;
         };
-        let decision = if allow {
-            json!({ "behavior": "allow", "updatedInput": approval.input })
-        } else {
-            json!({ "behavior": "deny", "message": "The user said no." })
-        };
         self.changed();
-        self.write(json!({
-            "type": "control_response",
-            "response": {
-                "subtype": "success",
-                "request_id": approval.request_id,
-                "response": decision,
-            },
-        }))
-        .await;
+        self.ask(Ask::Answer { approval, allow }).await;
     }
 
-    /// Asks Claude Code to abandon the turn. It answers with a result line, as at the
-    /// end of any turn, and stays ready for the next message.
+    /// Asks the agent to abandon the turn. The turn then ends as any other does, and the
+    /// agent stays ready for the next message.
     async fn stop(&mut self) {
         {
             let mut state = lock(&self.state);
@@ -795,29 +714,23 @@ impl Worker {
             state.approval = None;
         }
         self.changed();
-        self.write(json!({
-            "type": "control_request",
-            "request_id": Uuid::new_v4().to_string(),
-            "request": { "subtype": "interrupt" },
-        }))
-        .await;
+        self.ask(Ask::Interrupt).await;
     }
 
-    /// Starts Claude Code if it is not running, and asks it what it offers and which
-    /// model it runs on. None of that reaches a model.
+    /// Starts the agent if it is not running, and asks it what it offers and which model
+    /// it runs on. None of that reaches a model.
     async fn wake(&mut self, session: &Session) -> Result<(), String> {
-        if self.claude.is_some() {
+        if self.agent.is_some() {
             return Ok(());
         }
-        self.claude = Some(self.spawn(session).await?);
-        self.request(json!({ "subtype": "initialize" }), Pending::Offer)
-            .await;
+        self.agent = Some(self.spawn(session).await?);
+        self.ask(Ask::Offer).await;
         if let Some(model) = self.chosen_model.clone() {
-            self.request_model(model, None).await;
+            let reply = None;
+            self.ask(Ask::SetModel { model, reply }).await;
         }
         // Asked last: requests are answered in order, so this tells the chosen model.
-        self.request(json!({ "subtype": "get_settings" }), Pending::Settings)
-            .await;
+        self.ask(Ask::Model).await;
         self.ask_usage().await;
         Ok(())
     }
@@ -847,102 +760,11 @@ impl Worker {
             return drop(reply.send(Err("The manager is still working.".into())));
         }
         match self.awake().await {
-            Ok(()) => self.request_model(model, Some(reply)).await,
+            Ok(()) => {
+                let reply = Some(reply);
+                self.ask(Ask::SetModel { model, reply }).await;
+            }
             Err(message) => drop(reply.send(Err(message))),
-        }
-    }
-
-    async fn request_model(&mut self, model: String, reply: Option<Reply>) {
-        let request = json!({ "subtype": "set_model", "model": model });
-        self.request(request, Pending::Model { model, reply }).await;
-    }
-
-    /// Asks Claude Code for something it answers with a `control_response` line.
-    async fn request(&mut self, request: Value, pending: Pending) {
-        let request_id = Uuid::new_v4().to_string();
-        self.pending.insert(request_id.clone(), pending);
-        self.write(json!({
-            "type": "control_request",
-            "request_id": request_id,
-            "request": request,
-        }))
-        .await;
-    }
-
-    /// Handles Claude Code's answer to one of spoold's requests.
-    async fn answered(&mut self, answer: Answer) {
-        let refused = answer.error;
-        match self.pending.remove(&answer.request_id) {
-            // A Claude Code that cannot say leaves the model to the first turn.
-            Some(Pending::Settings) => {
-                if let Some(model) = answer.response["applied"]["model"].as_str() {
-                    self.runs_on(model.to_owned()).await;
-                }
-            }
-            // A Claude Code that cannot count leaves the chat without a figure.
-            Some(Pending::Context) => {
-                if let Ok(counted) = serde_json::from_value::<ContextAnswer>(answer.response)
-                    && counted.max_tokens > 0
-                {
-                    self.counted(ContextUsage {
-                        tokens: counted.total_tokens,
-                        window: counted.max_tokens,
-                    })
-                    .await;
-                }
-            }
-            Some(Pending::Offer) => {
-                let outcome = match refused {
-                    Some(error) => Err(error),
-                    None => serde_json::from_value::<Offer>(answer.response)
-                        .map(|offer| lock(&self.state).offer = Some(offer))
-                        .map_err(|err| format!("Could not read what Claude Code offers: {err}")),
-                };
-                for reply in self.waking.drain(..) {
-                    let _ = reply.send(outcome.clone());
-                }
-            }
-            Some(Pending::Model { model, reply }) => {
-                let outcome = match refused {
-                    Some(error) => Err(error),
-                    None => {
-                        self.chosen_model = Some(model);
-                        // Claude Code answers with the full name of the model.
-                        if let Some(name) = answer.response["model"].as_str() {
-                            lock(&self.state).model = Some(name.to_owned());
-                        }
-                        self.keep_model().await;
-                        self.changed();
-                        Ok(())
-                    }
-                };
-                match reply {
-                    Some(reply) => drop(reply.send(outcome)),
-                    None => {
-                        if let Err(error) = outcome {
-                            warn!(%error, "the chosen model could not be set again");
-                        }
-                    }
-                }
-            }
-            // A Claude Code that cannot say leaves the board without figures.
-            Some(Pending::Usage { reply }) => {
-                let outcome = match refused {
-                    Some(error) => Err(error),
-                    None => {
-                        let limits = claude::usage::limits_in_answer(answer.response, Utc::now());
-                        if let Some(limits) = limits {
-                            self.usage.answered(&limits).await;
-                        }
-                        Ok(())
-                    }
-                };
-                if let Some(reply) = reply {
-                    let _ = reply.send(outcome);
-                }
-            }
-            // The answer to an interrupt, which the result line already tells.
-            None => {}
         }
     }
 
@@ -970,13 +792,6 @@ impl Worker {
         }
     }
 
-    /// Asks Claude Code how full the conversation's context is. It answers at once, also
-    /// during a turn, from what the model last reported: no model is reached.
-    async fn ask_context(&mut self) {
-        let request = json!({ "subtype": "get_context_usage", "detail": "summary" });
-        self.request(request, Pending::Context).await;
-    }
-
     /// Notes how full Claude Code says the context is, when that is news.
     async fn counted(&mut self, context: ContextUsage) {
         let session = {
@@ -1002,8 +817,7 @@ impl Worker {
     /// the answer is the same for all of them.
     async fn ask_usage(&mut self) {
         if self.usage.due() {
-            let pending = Pending::Usage { reply: None };
-            self.request(claude::usage::request(), pending).await;
+            self.ask(Ask::Limits { reply: None }).await;
         }
     }
 
@@ -1012,20 +826,18 @@ impl Worker {
     async fn ask_usage_for(&mut self, reply: Reply) {
         match self.awake().await {
             Ok(()) => {
-                let pending = Pending::Usage { reply: Some(reply) };
-                self.request(claude::usage::request(), pending).await;
+                let reply = Some(reply);
+                self.ask(Ask::Limits { reply }).await;
             }
             Err(message) => drop(reply.send(Err(message))),
         }
     }
 
-    /// Lets go of Claude Code, which ends its process and with it its subagents, and of
-    /// what it was asked.
+    /// Lets go of the agent, which ends its process and with it its subagents and what
+    /// it was asked.
     fn end(&mut self) {
-        self.claude = None;
-        self.replied = false;
+        self.agent = None;
         lock(&self.state).subagents.stop_all(Utc::now());
-        self.pending.clear();
         self.waking.clear();
     }
 
@@ -1085,118 +897,111 @@ impl Worker {
         None
     }
 
-    /// Handles one line of Claude Code's output.
-    async fn read(&mut self, line: &str) {
-        let output = match serde_json::from_str::<Output>(line) {
-            Ok(output) => output,
-            Err(err) => {
-                warn!(%err, "unreadable line from Claude Code");
-                return;
-            }
-        };
-
-        match output {
-            Output::StreamEvent {
-                event:
-                    StreamEvent::ContentBlockDelta {
-                        delta: Delta::TextDelta { text },
-                    },
-            } => {
+    /// Handles one thing the agent said.
+    async fn heard(&mut self, event: Event) {
+        match event {
+            Event::Delta(text) => {
                 lock(&self.state).draft.push_str(&text);
                 self.events.chat_delta(self.scope, text);
             }
-            Output::System {
+            Event::Subagent(news) => {
+                // Looked up before the lock is taken, which cannot be held while waiting.
+                let item = self.own_item(described_item(&news)).await;
+                let change = lock(&self.state).subagents.heard(news, item, Utc::now());
+                self.subagents_changed(change);
+            }
+            Event::TerminalOnly(names) => lock(&self.state).terminal_only = names,
+            Event::Commands(commands) => {
+                if let Some(offer) = &mut lock(&self.state).offer {
+                    offer.commands = commands;
+                }
+            }
+            Event::Model(model) => self.runs_on(model).await,
+            Event::Context(context) => self.counted(context).await,
+            Event::Offer(offer) => {
+                let outcome = offer.map(|offer| lock(&self.state).offer = Some(offer));
+                for reply in self.waking.drain(..) {
+                    let _ = reply.send(outcome.clone());
+                }
+            }
+            Event::ModelSet {
                 model,
-                commands,
-                terminal_slash_commands,
-                task,
+                outcome,
+                reply,
             } => {
-                if let Some(task) = task {
-                    // Looked up before the lock is taken, which cannot be held while waiting.
-                    let item = self.own_item(task.described_item()).await;
-                    let change = lock(&self.state)
-                        .subagents
-                        .task_line(task, item, Utc::now());
-                    self.subagents_changed(change);
-                }
-                {
-                    let mut state = lock(&self.state);
-                    if let Some(names) = terminal_slash_commands {
-                        state.terminal_only = names;
+                let outcome = match outcome {
+                    Err(error) => Err(error),
+                    Ok(name) => {
+                        self.chosen_model = Some(model);
+                        if let Some(name) = name {
+                            lock(&self.state).model = Some(name);
+                        }
+                        self.keep_model().await;
+                        self.changed();
+                        Ok(())
                     }
-                    if let (Some(commands), Some(offer)) = (commands, &mut state.offer) {
-                        offer.commands = commands;
+                };
+                match reply {
+                    Some(reply) => drop(reply.send(outcome)),
+                    None => {
+                        if let Err(error) = outcome {
+                            warn!(%error, "the chosen model could not be set again");
+                        }
                     }
                 }
+            }
+            Event::Limits { outcome, reply } => {
+                let outcome = match outcome {
+                    Err(error) => Err(error),
+                    Ok(limits) => {
+                        if let Some(limits) = limits {
+                            self.usage.answered(&limits).await;
+                        }
+                        Ok(())
+                    }
+                };
+                if let Some(reply) = reply {
+                    let _ = reply.send(outcome);
+                }
+            }
+            Event::LimitsMoved(limits) => self.usage.noticed(&limits).await,
+            Event::SubagentSaid { call, parts } => {
+                let item = self.own_item(items_ran(&parts)).await;
+                let change = lock(&self.state).subagents.said(&call, parts, item);
+                self.subagents_changed(change);
+            }
+            Event::SubagentReturned { call, results } => {
+                let change = lock(&self.state).subagents.returned(&call, results);
+                self.subagents_changed(change);
+            }
+            Event::Said { model, parts } => {
                 if let Some(model) = model {
                     self.runs_on(model).await;
-                }
-            }
-            Output::ControlResponse { response } => self.answered(response).await,
-            Output::RateLimitEvent { rate_limit_info } => {
-                let limits = claude::usage::limits_in(rate_limit_info, Utc::now());
-                self.usage.noticed(&limits).await;
-            }
-            // What a subagent writes is not part of the manager's conversation.
-            Output::Assistant {
-                message,
-                parent_tool_use_id: Some(parent),
-            } => {
-                let item = self.own_item(items_ran(&message.content)).await;
-                let change = lock(&self.state)
-                    .subagents
-                    .said(&parent, message.content, item);
-                self.subagents_changed(change);
-            }
-            Output::User {
-                message,
-                parent_tool_use_id: Some(parent),
-            } => {
-                let results = tool_results(&message.content);
-                let change = lock(&self.state).subagents.returned(&parent, results);
-                self.subagents_changed(change);
-            }
-            Output::Assistant {
-                message,
-                parent_tool_use_id: None,
-            } => {
-                if let Some(model) = message.model.filter(|model| !model.starts_with('<')) {
-                    self.runs_on(model).await;
-                    self.replied = true;
                     // One question at a time is enough: the turn's end asks again.
-                    if !self.pending.values().any(|p| matches!(p, Pending::Context)) {
-                        self.ask_context().await;
+                    if !self.agent.as_ref().is_some_and(Agent::context_asked) {
+                        self.ask(Ask::Context).await;
                     }
                 }
-                for block in message.content {
-                    match block {
-                        Block::Text { text } => {
+                for part in parts {
+                    match part {
+                        Part::Text(text) => {
                             lock(&self.state).draft.clear();
                             self.record(Role::Manager, &text).await;
                         }
-                        Block::ToolUse { id, name, input } => {
-                            self.record_tool(&id, &name, &input).await;
-                        }
-                        Block::Other => {}
+                        Part::Tool { id, tool } => self.record_tool(&id, &tool).await,
                     }
                 }
                 self.changed();
             }
-            Output::User {
-                message,
-                parent_tool_use_id: None,
-            } => {
-                let results = tool_results(&message.content);
-                if results.is_empty() {
-                    return;
-                }
+            Event::Returned(results) => {
                 let Some(session) = lock(&self.state).session.clone() else {
                     return;
                 };
                 for result in results {
+                    let output = shortened(result.output, OUTPUT_LENGTH);
                     let saved = self
                         .chat
-                        .set_tool_output(&session.id, &result.id, &result.output, result.failed)
+                        .set_tool_output(&session.id, &result.id, &output, result.failed)
                         .await;
                     if let Err(err) = saved {
                         error!(%err, "could not save a tool's output");
@@ -1204,26 +1009,18 @@ impl Worker {
                 }
                 self.changed();
             }
-            Output::ControlRequest {
-                request_id,
-                request: ControlRequest::CanUseTool { tool_name, input },
-            } => {
-                lock(&self.state).approval = Some(Approval {
-                    request_id,
-                    summary: describe(&tool_name, &input),
-                    tool: tool_name,
-                    input,
-                });
+            Event::Approval(approval) => {
+                lock(&self.state).approval = Some(approval);
                 self.changed();
             }
-            Output::Result { is_error, result } => {
-                // A turn the user stopped ends as an error, which it is not to them.
+            Event::TurnEnded { failed, text } => {
+                // A turn the user stopped ends as a failed one, which it is not to them.
                 let stopped = std::mem::take(&mut lock(&self.state).stopping);
                 // Stopping was the user's own doing, so it leaves nothing to tell them.
                 // Marked before the manager shows as idle, so that whoever sees it idle
                 // sees the mark too.
                 if !stopped {
-                    let unread = if is_error {
+                    let unread = if failed {
                         Unread::Failed
                     } else {
                         Unread::Finished
@@ -1235,42 +1032,37 @@ impl Worker {
                     state.busy = false;
                     state.draft.clear();
                     state.approval = None;
-                    // Claude Code stops them with the turn and says so; this is for one
+                    // The agent stops them with the turn and says so; this is for one
                     // that would not.
                     if stopped {
                         state.subagents.stop_all(Utc::now());
                     }
-                    // Either way Claude Code has the conversation on file by now.
-                    if (!is_error || stopped)
+                    // Either way the agent has the conversation on file by now.
+                    if (!failed || stopped)
                         && let Some(session) = &mut state.session
                     {
                         session.saved = true;
                     }
                     if stopped {
                         "The user stopped me before I finished.".into()
-                    } else if is_error {
-                        let error =
-                            result.unwrap_or_else(|| "The manager ran into an error.".into());
+                    } else if failed {
+                        let error = text.unwrap_or_else(|| "The manager ran into an error.".into());
                         state.error = Some(error.clone());
                         format!("I ran into an error: {error}")
                     } else {
-                        result
-                            .filter(|reply| !reply.trim().is_empty())
+                        text.filter(|reply| !reply.trim().is_empty())
                             .unwrap_or_else(|| "Finished, with nothing to add.".into())
                     }
                 };
                 self.changed();
                 self.report(outcome);
-                if self.replied {
-                    self.ask_context().await;
-                }
+                self.ask(Ask::Context).await;
                 self.ask_usage().await;
             }
-            _ => {}
         }
     }
 
-    /// Claude Code exited or closed its output.
+    /// The agent's process exited or closed its output.
     async fn stopped(&mut self) {
         self.end();
         if lock(&self.state).busy {
@@ -1319,15 +1111,15 @@ impl Worker {
         }
     }
 
-    async fn record_tool(&mut self, id: &str, name: &str, input: &Value) {
+    async fn record_tool(&mut self, id: &str, tool: &Tool) {
         let Some(session) = lock(&self.state).session.clone() else {
             return;
         };
         let call = ToolCall {
             id,
-            name,
-            input: &input.to_string(),
-            summary: &describe(name, input),
+            name: &tool.name,
+            input: &tool.input.to_string(),
+            summary: &tool.summary(),
         };
         if let Err(err) = self.chat.append_tool(&session.id, call).await {
             error!(%err, "could not save a manager tool call");
@@ -1346,23 +1138,18 @@ impl Worker {
         Ok(session)
     }
 
-    async fn write(&mut self, message: Value) {
-        let Some(claude) = &mut self.claude else {
+    async fn ask(&mut self, ask: Ask) {
+        let Some(agent) = &mut self.agent else {
             return self.fail("The manager is not running.".into()).await;
         };
-        let line = format!("{message}\n");
-        let written = async {
-            claude.input.write_all(line.as_bytes()).await?;
-            claude.input.flush().await
-        };
-        if let Err(err) = written.await {
+        if let Err(err) = agent.send(ask).await {
             self.fail(format!("Could not reach the manager: {err}"))
                 .await;
         }
     }
 
-    /// Starts Claude Code for this manager, or says why it could not.
-    async fn spawn(&self, session: &Session) -> Result<Claude, String> {
+    /// Starts the agent for this manager, or says why it could not.
+    async fn spawn(&self, session: &Session) -> Result<Agent, String> {
         let (dir, prompt) = match self.scope {
             Scope::Root => (self.root_dir()?, format!("{PROMPT}\n{ROOT_PROMPT}")),
             Scope::Task(id) => {
@@ -1374,21 +1161,35 @@ impl Worker {
             }
         };
 
-        self.launch(session, &dir, &prompt)
-            .map_err(|err| match err.kind() {
-                io::ErrorKind::NotFound => format!(
-                    "Claude Code is not installed: could not run `{}`.",
-                    self.folders.config.program.to_string_lossy()
+        let config = &self.folders.config;
+        let agent = Agent::start(Launch {
+            program: &config.program,
+            dir: &dir,
+            env: vec![
+                ("SPOOL_ADDR", (&config.spool_addr).into()),
+                // Lets `spool` tell the root manager from the others.
+                (
+                    "SPOOL_MANAGER",
+                    match self.scope {
+                        Scope::Root => "root".into(),
+                        Scope::Task(id) => id.0.to_string().into(),
+                    },
                 ),
-                _ => format!("Could not start Claude Code: {err}"),
-            })
+                ("PATH", path_with_spool()),
+            ],
+            prompt: &prompt,
+            session: &session.id,
+            resume: session.saved,
+        })?;
+        info!(scope = ?self.scope, session = %session.id, resumed = session.saved, dir = %dir.display(), "manager started");
+        Ok(agent)
     }
 
     /// The root manager's folder, with the user's notes file created on first use.
     fn root_dir(&self) -> Result<PathBuf, String> {
         let dir = self.folders.config.dir.clone();
         let prepared = std::fs::create_dir_all(&dir).and_then(|()| {
-            let notes = dir.join("CLAUDE.md");
+            let notes = dir.join(Agent::NOTES_FILE);
             if notes.exists() {
                 Ok(())
             } else {
@@ -1400,59 +1201,13 @@ impl Worker {
             Err(err) => Err(format!("Could not prepare {}: {err}", dir.display())),
         }
     }
-
-    fn launch(&self, session: &Session, dir: &Path, prompt: &str) -> io::Result<Claude> {
-        let config = &self.folders.config;
-        let mut command = Process::new(&config.program);
-        command
-            .args(["--print", "--verbose", "--include-partial-messages"])
-            .args(["--input-format", "stream-json"])
-            .args(["--output-format", "stream-json"])
-            // Permission questions arrive on stdout and are answered on stdin.
-            .args(["--permission-prompt-tool", "stdio"])
-            // Auto mode: Claude Code runs what it judges safe and asks about the rest.
-            .args(["--permission-mode", "auto"])
-            .args(["--settings", SETTINGS])
-            .args(["--append-system-prompt", prompt])
-            .args([
-                if session.saved {
-                    "--resume"
-                } else {
-                    "--session-id"
-                },
-                &session.id,
-            ])
-            .current_dir(dir)
-            .env("SPOOL_ADDR", &config.spool_addr)
-            // Lets `spool` tell the root manager from the others.
-            .env(
-                "SPOOL_MANAGER",
-                match self.scope {
-                    Scope::Root => "root".to_owned(),
-                    Scope::Task(id) => id.0.to_string(),
-                },
-            )
-            .env("PATH", path_with_spool())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .kill_on_drop(true);
-
-        let mut child = command.spawn()?;
-        info!(scope = ?self.scope, session = %session.id, resumed = session.saved, dir = %dir.display(), "manager started");
-        let input = child.stdin.take().expect("stdin is piped");
-        let output = child.stdout.take().expect("stdout is piped");
-        Ok(Claude {
-            _child: child,
-            input,
-            output: BufReader::new(output).lines(),
-        })
-    }
 }
 
-/// The next line of Claude Code's output, or never if it is not running.
-async fn next_line(claude: &mut Option<Claude>) -> io::Result<Option<String>> {
-    match claude {
-        Some(claude) => claude.output.next_line().await,
+/// The next thing the agent says, nothing once its process has ended, or never if it is
+/// not running.
+async fn next_event(agent: &mut Option<Agent>) -> Option<Event> {
+    match agent {
+        Some(agent) => agent.next().await,
         None => std::future::pending().await,
     }
 }
@@ -1480,26 +1235,6 @@ pub fn path_with_spool() -> OsString {
     std::env::join_paths(dirs).unwrap_or(current)
 }
 
-/// The content of a `user` line for Claude Code: plain text, or a list of blocks when
-/// there are images, with the text first unless it is empty.
-fn content(text: String, images: &[NewImage]) -> Value {
-    if images.is_empty() {
-        return Value::String(text);
-    }
-    let text = (!text.is_empty()).then(|| json!({ "type": "text", "text": text }));
-    let images = images.iter().map(|image| {
-        json!({
-            "type": "image",
-            "source": {
-                "type": "base64",
-                "media_type": image.media_type().mime(),
-                "data": BASE64_STANDARD.encode(image.data()),
-            },
-        })
-    });
-    text.into_iter().chain(images).collect()
-}
-
 /// What a manager reads when the user has handled a request of its own. Its instructions
 /// tell it to expect these words.
 fn handled_message(request: &str, reply: Option<&str>) -> String {
@@ -1523,48 +1258,6 @@ fn task_prompt(task: &Task) -> String {
     format!("{PROMPT}\n{role}")
 }
 
-/// What a tool call does, in one line: the command for Bash, the input otherwise.
-fn describe(tool: &str, input: &Value) -> String {
-    let text = match input.get("command").and_then(Value::as_str) {
-        Some(command) if tool == "Bash" => command.to_owned(),
-        _ => format!("{tool} {input}"),
-    };
-    shortened(text, SUMMARY_LENGTH)
-}
-
-struct ToolResult {
-    id: String,
-    output: String,
-    failed: bool,
-}
-
-/// The tool results in the content of a `user` line, which is how Claude Code reports
-/// what its tools returned. The content is text or a list of blocks, of which only the
-/// `tool_result` ones matter here; a result's own content is again text or text blocks.
-fn tool_results(content: &Value) -> Vec<ToolResult> {
-    let blocks = content.as_array().map(Vec::as_slice).unwrap_or_default();
-    blocks
-        .iter()
-        .filter(|block| block["type"] == "tool_result")
-        .filter_map(|block| {
-            let output = match &block["content"] {
-                Value::String(text) => text.clone(),
-                Value::Array(parts) => parts
-                    .iter()
-                    .filter_map(|part| part["text"].as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-                _ => String::new(),
-            };
-            Some(ToolResult {
-                id: block["tool_use_id"].as_str()?.to_owned(),
-                output: shortened(output, OUTPUT_LENGTH),
-                failed: block["is_error"].as_bool().unwrap_or(false),
-            })
-        })
-        .collect()
-}
-
 /// `text` cut to at most `length` characters, with a mark where it was cut.
 fn shortened(text: String, length: usize) -> String {
     match text.char_indices().nth(length) {
@@ -1573,15 +1266,9 @@ fn shortened(text: String, length: usize) -> String {
     }
 }
 
-/// What the chat offers of `offer`: Claude Code's commands that work in a chat, and
+/// What the chat offers of `offer`: the agent's commands that work in a chat, and
 /// spoold's own way to clear the conversation.
 fn commands_view(offer: &Offer, terminal_only: &[String]) -> CommandsView {
-    let hidden = |name: &str| {
-        // Two underscores mark the commands Claude Code keeps for its own use.
-        name.starts_with("__")
-            || HIDDEN_COMMANDS.contains(&name)
-            || terminal_only.iter().any(|other| other == name)
-    };
     let clear = CommandView {
         name: CLEAR.into(),
         description: "Start a new conversation: the manager starts over with no memory of this one"
@@ -1592,16 +1279,10 @@ fn commands_view(offer: &Offer, terminal_only: &[String]) -> CommandsView {
     let offered = offer
         .commands
         .iter()
-        .filter(|command| !hidden(&command.name))
+        .filter(|command| !terminal_only.contains(&command.name))
         .map(|command| CommandView {
             name: command.name.clone(),
-            description: shortened(
-                command
-                    .menu_description
-                    .clone()
-                    .unwrap_or_else(|| command.description.clone()),
-                DESCRIPTION_LENGTH,
-            ),
+            description: shortened(command.description.clone(), DESCRIPTION_LENGTH),
             choices: choices(&command.argument_hint),
             argument_hint: command.argument_hint.clone(),
         });
@@ -1612,12 +1293,9 @@ fn commands_view(offer: &Offer, terminal_only: &[String]) -> CommandsView {
             .iter()
             .map(|model| ModelView {
                 value: model.value.clone(),
-                name: model
-                    .display_name
-                    .clone()
-                    .unwrap_or_else(|| model.value.clone()),
-                description: model.description.clone().unwrap_or_default(),
-                resolved: model.resolved_model.clone(),
+                name: model.name.clone(),
+                description: model.description.clone(),
+                resolved: model.resolved.clone(),
             })
             .collect(),
     }
@@ -1689,6 +1367,7 @@ fn message_view(message: Message) -> MessageView {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::time::Duration;
 
     use spool_api::chat::SubagentStatus;
@@ -2932,20 +2611,5 @@ mod tests {
         let refused = manager.say_with("look".into(), images).await;
 
         assert_eq!(refused, Err(Refusal::TooManyImages));
-    }
-
-    #[test]
-    fn a_message_is_text_or_blocks_with_the_images_in_base64() {
-        let image = json!({
-            "type": "image",
-            "source": { "type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo=" },
-        });
-
-        assert_eq!(content("hello".into(), &[]), json!("hello"));
-        assert_eq!(
-            content("look".into(), &[png()]),
-            json!([{ "type": "text", "text": "look" }, image])
-        );
-        assert_eq!(content(String::new(), &[png()]), json!([image]));
     }
 }

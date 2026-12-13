@@ -1,9 +1,5 @@
-//! The subagents of one manager's Claude Code: which are running, what each is doing and
-//! how the others ended. Kept in memory only, since they are gone with the process.
-//!
-//! Claude Code 2.1 announces a subagent with `system` lines (`task_started`,
-//! `task_progress`, `task_notification`) and passes on the subagent's own `assistant` and
-//! `user` lines, marked with the id of the `Agent` tool call that started it.
+//! The subagents of one manager's agent: which are running, what each is doing and how
+//! the others ended. Kept in memory only, since they are gone with the process.
 //!
 //! A subagent may be linked to the board item it works on. Two things name the item: the
 //! description the manager gave (`#12 Add the export endpoint`) and the `spool start`,
@@ -13,13 +9,11 @@
 use std::collections::VecDeque;
 
 use chrono::{DateTime, TimeDelta, Utc};
-use serde::Deserialize;
-use serde_json::Value;
 use spool_api::chat::{StepView, SubagentStatus, SubagentView, ToolCall};
 use spool_core::items::ItemId;
 
-use super::agent::claude::protocol::Block;
-use super::{ToolResult, describe, shortened};
+use super::agent::{Part, SubagentNews, SubagentUsage, Tool, ToolResult};
+use super::shortened;
 
 const STEPS: usize = 5;
 const STEP_OUTPUT_LENGTH: usize = 2_000;
@@ -27,58 +21,11 @@ const MESSAGE_LENGTH: usize = 1_000;
 /// How long a subagent that ended is still listed, unless a message to the manager
 /// clears it before. The app shows it for less, except while the user is reading it.
 const LINGER: TimeDelta = TimeDelta::minutes(5);
-// Claude Code also announces the shell commands it runs in the background this way.
-const AGENT_TASK: &str = "local_agent";
-// The tool a subagent hands its report to the manager with, as its `message`.
-const REPORT_TOOL: &str = "SubagentHandback";
-const SHELL_TOOL: &str = "Bash";
 const SHELLS: [&str; 3] = ["sh", "bash", "zsh"];
 /// The `spool` commands that say which item is being worked on.
 const ITEM_COMMANDS: [&str; 3] = ["start", "done", "block"];
 
-/// A `system` line about a task of Claude Code, of which a subagent is one kind.
-#[derive(Deserialize)]
-#[serde(tag = "subtype", rename_all = "snake_case")]
-pub(super) enum TaskLine {
-    TaskStarted {
-        task_id: String,
-        task_type: Option<String>,
-        /// The manager's `Agent` tool call.
-        tool_use_id: Option<String>,
-        #[serde(default)]
-        description: String,
-    },
-    /// Written each time the subagent uses a tool.
-    TaskProgress { task_id: String, usage: TaskUsage },
-    TaskNotification {
-        task_id: String,
-        /// `completed`, `failed` or `stopped`.
-        status: String,
-        /// Left out for a task that was stopped.
-        usage: Option<TaskUsage>,
-    },
-    #[serde(other)]
-    Other,
-}
-
-impl TaskLine {
-    /// The item a starting subagent's description names, such as 12 in
-    /// `#12 Add the export endpoint`.
-    pub(super) fn described_item(&self) -> Option<i64> {
-        match self {
-            TaskLine::TaskStarted { description, .. } => item_in_description(description),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Deserialize)]
-pub(super) struct TaskUsage {
-    total_tokens: u64,
-    tool_uses: u64,
-}
-
-/// What a line changed, which decides how soon clients are told.
+/// What an event changed, which decides how soon clients are told.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Change {
     None,
@@ -120,34 +67,32 @@ enum Link {
 
 struct Step {
     id: String,
-    name: String,
-    input: Value,
+    tool: Tool,
     output: Option<String>,
     failed: bool,
 }
 
 impl Subagents {
-    /// `described` is the item the line's description names, once checked.
-    pub(super) fn task_line(
+    /// `described` is the item the description of a starting subagent names, once checked.
+    pub(super) fn heard(
         &mut self,
-        line: TaskLine,
+        news: SubagentNews,
         described: Option<ItemId>,
         now: DateTime<Utc>,
     ) -> Change {
-        match line {
-            TaskLine::TaskStarted {
-                task_id,
-                task_type,
-                tool_use_id,
+        match news {
+            SubagentNews::Started {
+                id,
+                call,
                 description,
             } => {
-                if task_type.as_deref() != Some(AGENT_TASK) || self.find(&task_id).is_some() {
+                if self.find(&id).is_some() {
                     return Change::None;
                 }
                 self.forget_ended_before(now - LINGER);
                 self.list.push(Subagent {
-                    task_id,
-                    tool_use_id,
+                    task_id: id,
+                    tool_use_id: call,
                     description,
                     link: described.map(Link::Described),
                     status: SubagentStatus::Running,
@@ -160,67 +105,47 @@ impl Subagents {
                 });
                 Change::Status
             }
-            TaskLine::TaskProgress { task_id, usage } => match self.find(&task_id) {
+            SubagentNews::Progress { id, usage } => match self.find(&id) {
                 Some(subagent) => {
                     subagent.count(usage);
                     Change::Progress
                 }
                 None => Change::None,
             },
-            TaskLine::TaskNotification {
-                task_id,
-                status,
-                usage,
-            } => match self.find(&task_id) {
+            SubagentNews::Ended { id, status, usage } => match self.find(&id) {
                 Some(subagent) => {
                     if let Some(usage) = usage {
                         subagent.count(usage);
                     }
-                    subagent.end(
-                        match status.as_str() {
-                            "completed" => SubagentStatus::Finished,
-                            "failed" => SubagentStatus::Failed,
-                            _ => SubagentStatus::Stopped,
-                        },
-                        now,
-                    );
+                    subagent.end(status, now);
                     Change::Status
                 }
                 None => Change::None,
             },
-            TaskLine::Other => Change::None,
         }
     }
 
     /// What the subagent started by the tool call `parent` wrote: text and tool calls.
     /// `ran` is the item a `spool` command among them names, once checked.
-    pub(super) fn said(&mut self, parent: &str, blocks: Vec<Block>, ran: Option<ItemId>) -> Change {
+    pub(super) fn said(&mut self, parent: &str, parts: Vec<Part>, ran: Option<ItemId>) -> Change {
         let Some(subagent) = self.started_by(parent) else {
             return Change::None;
         };
         let mut change = Change::None;
-        for block in blocks {
-            match block {
-                Block::Text { text } if !text.trim().is_empty() => subagent.say(text),
-                Block::ToolUse { name, input, .. } if name == REPORT_TOOL => {
-                    match input["message"].as_str() {
-                        Some(report) => subagent.say(report.to_owned()),
-                        None => continue,
-                    }
-                }
-                Block::ToolUse { id, name, input } => {
+        for part in parts {
+            match part {
+                Part::Text(text) => subagent.say(text),
+                Part::Tool { id, tool } => {
                     if subagent.steps.len() == STEPS {
                         subagent.steps.pop_front();
                     }
                     subagent.steps.push_back(Step {
                         id,
-                        name,
-                        input,
+                        tool,
                         output: None,
                         failed: false,
                     });
                 }
-                _ => continue,
             }
             change = Change::Progress;
         }
@@ -251,7 +176,7 @@ impl Subagents {
         change
     }
 
-    /// Ends the subagents still running, which their Claude Code no longer runs.
+    /// Ends the subagents still running, which their agent no longer runs.
     pub(super) fn stop_all(&mut self, now: DateTime<Utc>) {
         for subagent in &mut self.list {
             if subagent.status == SubagentStatus::Running {
@@ -318,8 +243,8 @@ impl Subagent {
         self.last_message = Some(shortened(text, MESSAGE_LENGTH));
     }
 
-    fn count(&mut self, usage: TaskUsage) {
-        self.tokens = Some(usage.total_tokens);
+    fn count(&mut self, usage: SubagentUsage) {
+        self.tokens = Some(usage.tokens);
         self.tool_uses = usage.tool_uses;
     }
 
@@ -348,10 +273,10 @@ impl Step {
     fn view(&self) -> StepView {
         StepView {
             id: self.id.clone(),
-            summary: describe(&self.name, &self.input),
+            summary: self.tool.summary(),
             tool: ToolCall {
-                name: self.name.clone(),
-                input: self.input.clone(),
+                name: self.tool.name.clone(),
+                input: self.tool.input.clone(),
                 output: self.output.clone(),
                 failed: self.failed,
             },
@@ -359,15 +284,22 @@ impl Step {
     }
 }
 
+/// The item a starting subagent's description names, such as 12 in
+/// `#12 Add the export endpoint`.
+pub(super) fn described_item(news: &SubagentNews) -> Option<i64> {
+    match news {
+        SubagentNews::Started { description, .. } => item_in_description(description),
+        _ => None,
+    }
+}
+
 /// The items that the `spool` commands among a subagent's tool calls name, in order.
-pub(super) fn items_ran(blocks: &[Block]) -> Vec<i64> {
-    blocks
+pub(super) fn items_ran(parts: &[Part]) -> Vec<i64> {
+    parts
         .iter()
-        .filter_map(|block| match block {
-            Block::ToolUse { name, input, .. } if name == SHELL_TOOL => {
-                item_in_command(input["command"].as_str()?)
-            }
-            _ => None,
+        .filter_map(|part| match part {
+            Part::Tool { tool, .. } => item_in_command(tool.command.as_deref()?),
+            Part::Text(_) => None,
         })
         .collect()
 }
@@ -423,19 +355,31 @@ mod tests {
 
     use super::*;
 
-    fn line(value: Value) -> TaskLine {
-        serde_json::from_value(value).unwrap()
+    fn started(task_id: &str) -> SubagentNews {
+        SubagentNews::Started {
+            id: task_id.into(),
+            call: Some(format!("call-{task_id}")),
+            description: "Look around".into(),
+        }
     }
 
-    fn started(task_id: &str, task_type: &str) -> TaskLine {
-        line(json!({
-            "subtype": "task_started", "task_id": task_id, "tool_use_id": format!("call-{task_id}"),
-            "description": "Look around", "task_type": task_type,
-        }))
+    fn ended(task_id: &str, status: SubagentStatus) -> SubagentNews {
+        SubagentNews::Ended {
+            id: task_id.into(),
+            status,
+            usage: None,
+        }
     }
 
-    fn ended(task_id: &str, status: &str) -> TaskLine {
-        line(json!({ "subtype": "task_notification", "task_id": task_id, "status": status }))
+    fn call(id: &str, tool: &str, command: &str) -> Part {
+        Part::Tool {
+            id: id.into(),
+            tool: Tool {
+                name: tool.into(),
+                input: json!({ "command": command }),
+                command: (tool == "Bash").then(|| command.to_owned()),
+            },
+        }
     }
 
     #[test]
@@ -443,18 +387,10 @@ mod tests {
         let now = Utc::now();
         let mut subagents = Subagents::default();
 
-        let shell = subagents.task_line(started("b1", "local_bash"), None, now);
-        assert_eq!(shell, Change::None);
+        assert_eq!(subagents.heard(started("a1"), None, now), Change::Status);
+        assert_eq!(subagents.heard(started("a1"), None, now), Change::None);
         assert_eq!(
-            subagents.task_line(started("a1", AGENT_TASK), None, now),
-            Change::Status
-        );
-        assert_eq!(
-            subagents.task_line(started("a1", AGENT_TASK), None, now),
-            Change::None
-        );
-        assert_eq!(
-            subagents.task_line(ended("b1", "completed"), None, now),
+            subagents.heard(ended("b1", SubagentStatus::Finished), None, now),
             Change::None
         );
 
@@ -468,14 +404,10 @@ mod tests {
     fn the_latest_steps_are_kept_with_what_they_returned() {
         let now = Utc::now();
         let mut subagents = Subagents::default();
-        subagents.task_line(started("a1", AGENT_TASK), None, now);
+        subagents.heard(started("a1"), None, now);
 
         for n in 0..STEPS + 2 {
-            let call = Block::ToolUse {
-                id: format!("t{n}"),
-                name: "Bash".into(),
-                input: json!({ "command": format!("echo {n}") }),
-            };
+            let call = call(&format!("t{n}"), "Bash", &format!("echo {n}"));
             assert_eq!(
                 subagents.said("call-a1", vec![call], None),
                 Change::Progress
@@ -499,19 +431,13 @@ mod tests {
             subagents.returned("call-a1", vec![result("t6")]),
             Change::Progress
         );
-        let text = Block::Text {
-            text: "Nearly there.".into(),
-        };
-        subagents.said("call-a1", vec![text, Block::Other], None);
+        let text = Part::Text("Nearly there.".into());
+        subagents.said("call-a1", vec![text], None);
         assert_eq!(
             subagents.views(now)[0].last_message.as_deref(),
             Some("Nearly there.")
         );
-        let report = Block::ToolUse {
-            id: "t9".into(),
-            name: REPORT_TOOL.into(),
-            input: json!({ "message": "All done." }),
-        };
+        let report = Part::Text("All done.".into());
         subagents.said("call-a1", vec![report], None);
 
         let view = &subagents.views(now)[0];
@@ -531,21 +457,28 @@ mod tests {
         let start = Utc::now();
         let mut subagents = Subagents::default();
         for id in ["a1", "a2", "a3", "a4"] {
-            subagents.task_line(started(id, AGENT_TASK), None, start);
+            subagents.heard(started(id), None, start);
         }
-        let progress = line(json!({
-            "subtype": "task_progress", "task_id": "a2",
-            "usage": { "total_tokens": 17863, "tool_uses": 1, "duration_ms": 1387 },
-        }));
-        assert_eq!(subagents.task_line(progress, None, start), Change::Progress);
+        let progress = SubagentNews::Progress {
+            id: "a2".into(),
+            usage: SubagentUsage {
+                tokens: 17863,
+                tool_uses: 1,
+            },
+        };
+        assert_eq!(subagents.heard(progress, None, start), Change::Progress);
 
-        let done = line(json!({
-            "subtype": "task_notification", "task_id": "a1", "status": "completed",
-            "usage": { "total_tokens": 21289, "tool_uses": 2, "duration_ms": 3611 },
-        }));
-        assert_eq!(subagents.task_line(done, None, start), Change::Status);
-        subagents.task_line(ended("a2", "failed"), None, start);
-        subagents.task_line(ended("a3", "stopped"), None, start);
+        let done = SubagentNews::Ended {
+            id: "a1".into(),
+            status: SubagentStatus::Finished,
+            usage: Some(SubagentUsage {
+                tokens: 21289,
+                tool_uses: 2,
+            }),
+        };
+        assert_eq!(subagents.heard(done, None, start), Change::Status);
+        subagents.heard(ended("a2", SubagentStatus::Failed), None, start);
+        subagents.heard(ended("a3", SubagentStatus::Stopped), None, start);
         let later = start + TimeDelta::seconds(5);
         subagents.stop_all(later);
 
@@ -577,10 +510,11 @@ mod tests {
     #[test]
     fn a_description_names_its_item_at_the_start() {
         let described = |description: &str| {
-            line(json!({
-                "subtype": "task_started", "task_id": "a1", "description": description,
-            }))
-            .described_item()
+            described_item(&SubagentNews::Started {
+                id: "a1".into(),
+                call: None,
+                description: description.into(),
+            })
         };
 
         assert_eq!(described("#12 Add the export endpoint"), Some(12));
@@ -591,7 +525,7 @@ mod tests {
         assert_eq!(described("#12th attempt"), None);
         assert_eq!(described("# 12 Add the export endpoint"), None);
         assert_eq!(described("#99999999999999999999 Too long for an id"), None);
-        assert_eq!(ended("a1", "completed").described_item(), None);
+        assert_eq!(described_item(&ended("a1", SubagentStatus::Finished)), None);
     }
 
     #[test]
@@ -631,19 +565,14 @@ mod tests {
             assert_eq!(item_in_command(command), item, "{command}");
         }
 
-        let call = |tool: &str, command: &str| Block::ToolUse {
-            id: "t1".into(),
-            name: tool.into(),
-            input: json!({ "command": command }),
-        };
-        let blocks = [
-            call("Read", "spool start 1"),
-            call("Bash", "ls"),
-            call("Bash", "spool start 2"),
-            Block::Other,
-            call("Bash", "spool done 3"),
+        let parts = [
+            call("t1", "Read", "spool start 1"),
+            call("t1", "Bash", "ls"),
+            call("t1", "Bash", "spool start 2"),
+            Part::Text("spool start 4".into()),
+            call("t1", "Bash", "spool done 3"),
         ];
-        assert_eq!(items_ran(&blocks), [2, 3]);
+        assert_eq!(items_ran(&parts), [2, 3]);
     }
 
     #[test]
@@ -654,9 +583,9 @@ mod tests {
         let ran = |subagents: &mut Subagents, task: &str, id: i64| {
             subagents.said(&format!("call-{task}"), vec![], Some(ItemId(id)))
         };
-        subagents.task_line(started("a1", AGENT_TASK), Some(ItemId(1)), now);
-        subagents.task_line(started("a2", AGENT_TASK), Some(ItemId(1)), now);
-        subagents.task_line(started("a3", AGENT_TASK), None, now);
+        subagents.heard(started("a1"), Some(ItemId(1)), now);
+        subagents.heard(started("a2"), Some(ItemId(1)), now);
+        subagents.heard(started("a3"), None, now);
         assert_eq!(item(&subagents, 0), Some(1));
         assert_eq!(item(&subagents, 2), None);
 
@@ -671,8 +600,8 @@ mod tests {
         assert_eq!(subagents.running_items(), [ItemId(1), ItemId(2), ItemId(2)]);
 
         // An ended subagent keeps its item, which is no longer worked on.
-        subagents.task_line(ended("a1", "completed"), None, now);
-        subagents.task_line(ended("a2", "failed"), None, now);
+        subagents.heard(ended("a1", SubagentStatus::Finished), None, now);
+        subagents.heard(ended("a2", SubagentStatus::Failed), None, now);
         assert_eq!(subagents.running_items(), [ItemId(2)]);
         assert_eq!(item(&subagents, 0), Some(1));
         assert_eq!(item(&subagents, 1), Some(2));
