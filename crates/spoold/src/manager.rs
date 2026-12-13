@@ -2304,6 +2304,14 @@ mod tests {
         }
     }
 
+    // A view can say the manager is no longer busy while still holding the messages from
+    // just before the turn's last one, so the end of a turn is awaited by its last message.
+    fn last_says(view: &ChatView, body: &str) -> bool {
+        view.messages
+            .last()
+            .is_some_and(|message| message.body == body)
+    }
+
     #[tokio::test]
     async fn an_approval_waits_for_the_user_and_passes_the_answer_on() {
         let manager = manager_running(FAKE_CLAUDE).await;
@@ -2320,17 +2328,17 @@ mod tests {
         assert_eq!(manager.say("hello?".into()).await, Err(Refusal::Busy));
 
         manager.answer(false).await.unwrap();
-        let view = eventually(&manager, |view| !view.busy).await;
+        let view = eventually(&manager, |view| {
+            !view.busy && last_says(view, "Left alone.")
+        })
+        .await;
 
-        assert_eq!(view.messages.last().unwrap().body, "Left alone.");
         assert!(view.approval.is_none());
 
         manager.say("delete it after all".into()).await.unwrap();
         eventually(&manager, |view| view.approval.is_some()).await;
         manager.answer(true).await.unwrap();
-        let view = eventually(&manager, |view| !view.busy).await;
-
-        assert_eq!(view.messages.last().unwrap().body, "Deleted.");
+        eventually(&manager, |view| !view.busy && last_says(view, "Deleted.")).await;
     }
 
     #[tokio::test]
