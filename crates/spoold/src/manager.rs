@@ -37,6 +37,7 @@ use crate::usage::PlanUsage;
 mod agent;
 mod subagents;
 
+use agent::claude;
 use agent::claude::protocol::{
     Answer, Block, ContextAnswer, ControlRequest, Delta, Offer, Output, StreamEvent,
 };
@@ -929,7 +930,10 @@ impl Worker {
                 let outcome = match refused {
                     Some(error) => Err(error),
                     None => {
-                        self.usage.answered(answer.response).await;
+                        let limits = claude::usage::limits_in_answer(answer.response, Utc::now());
+                        if let Some(limits) = limits {
+                            self.usage.answered(&limits).await;
+                        }
                         Ok(())
                     }
                 };
@@ -999,7 +1003,7 @@ impl Worker {
     async fn ask_usage(&mut self) {
         if self.usage.due() {
             let pending = Pending::Usage { reply: None };
-            self.request(PlanUsage::request(), pending).await;
+            self.request(claude::usage::request(), pending).await;
         }
     }
 
@@ -1009,7 +1013,7 @@ impl Worker {
         match self.awake().await {
             Ok(()) => {
                 let pending = Pending::Usage { reply: Some(reply) };
-                self.request(PlanUsage::request(), pending).await;
+                self.request(claude::usage::request(), pending).await;
             }
             Err(message) => drop(reply.send(Err(message))),
         }
@@ -1129,7 +1133,10 @@ impl Worker {
                 }
             }
             Output::ControlResponse { response } => self.answered(response).await,
-            Output::RateLimitEvent { rate_limit_info } => self.usage.noticed(rate_limit_info).await,
+            Output::RateLimitEvent { rate_limit_info } => {
+                let limits = claude::usage::limits_in(rate_limit_info, Utc::now());
+                self.usage.noticed(&limits).await;
+            }
             // What a subagent writes is not part of the manager's conversation.
             Output::Assistant {
                 message,
