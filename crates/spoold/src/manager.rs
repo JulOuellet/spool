@@ -12,7 +12,6 @@ use std::time::Duration;
 
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use chrono::Utc;
-use serde::Deserialize;
 use serde_json::{Value, json};
 use spool_api::chat::{
     ApprovalView, ChatView, CommandView, CommandsView, ContextView, ManagerStatus, MessageView,
@@ -33,11 +32,15 @@ use tracing::{error, info, warn};
 use uuid::Uuid;
 
 use crate::events::Events;
-use crate::usage::{PlanUsage, RateLimitInfo};
+use crate::usage::PlanUsage;
 
+mod agent;
 mod subagents;
 
-use subagents::{Change, Subagents, TaskLine, items_ran};
+use agent::claude::protocol::{
+    Answer, Block, ContextAnswer, ControlRequest, Delta, Offer, Output, StreamEvent,
+};
+use subagents::{Change, Subagents, items_ran};
 
 const PROMPT: &str = include_str!("manager_prompt.md");
 const ROOT_PROMPT: &str = include_str!("manager_prompt_root.md");
@@ -1675,161 +1678,6 @@ fn message_view(message: Message) -> MessageView {
             }),
         created_at: message.created_at,
     }
-}
-
-// The lines Claude Code writes. Only the parts spoold uses are described; every other
-// kind of line or block lands in an `Other` variant and is ignored.
-
-#[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum Output {
-    StreamEvent {
-        event: StreamEvent,
-    },
-    // Written at the start of every turn, naming the model and the commands that only
-    // work in a terminal, and for other notices, one of which lists the commands again
-    // when they have changed.
-    System {
-        model: Option<String>,
-        commands: Option<Vec<SlashCommand>>,
-        terminal_slash_commands: Option<Vec<String>>,
-        // Absent on a line without a subtype.
-        #[serde(flatten)]
-        task: Option<TaskLine>,
-    },
-    // The answer to a request of spoold's.
-    ControlResponse {
-        response: Answer,
-    },
-    Assistant {
-        message: AssistantMessage,
-        parent_tool_use_id: Option<String>,
-    },
-    User {
-        message: UserMessage,
-        parent_tool_use_id: Option<String>,
-    },
-    ControlRequest {
-        request_id: String,
-        request: ControlRequest,
-    },
-    Result {
-        is_error: bool,
-        result: Option<String>,
-    },
-    // Written during a turn when what Claude Code knows of the plan's limits changed.
-    RateLimitEvent {
-        rate_limit_info: RateLimitInfo,
-    },
-    #[serde(other)]
-    Other,
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum StreamEvent {
-    ContentBlockDelta {
-        delta: Delta,
-    },
-    #[serde(other)]
-    Other,
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum Delta {
-    TextDelta {
-        text: String,
-    },
-    #[serde(other)]
-    Other,
-}
-
-#[derive(Deserialize)]
-struct AssistantMessage {
-    // `<synthetic>` on the messages Claude Code writes itself.
-    model: Option<String>,
-    content: Vec<Block>,
-}
-
-#[derive(Deserialize)]
-struct UserMessage {
-    content: Value,
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum Block {
-    Text {
-        text: String,
-    },
-    ToolUse {
-        id: String,
-        name: String,
-        input: Value,
-    },
-    #[serde(other)]
-    Other,
-}
-
-#[derive(Deserialize)]
-struct Answer {
-    request_id: String,
-    /// Why not, when Claude Code refused.
-    error: Option<String>,
-    #[serde(default)]
-    response: Value,
-}
-
-/// Claude Code's answer to `get_context_usage`, of which this is the part spoold uses.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ContextAnswer {
-    total_tokens: i64,
-    /// The window Claude Code keeps the conversation within, which can be smaller than
-    /// the model's.
-    max_tokens: i64,
-}
-
-/// Claude Code's answer to `initialize`, of which this is the part spoold uses.
-#[derive(Deserialize)]
-struct Offer {
-    #[serde(default)]
-    commands: Vec<SlashCommand>,
-    #[serde(default)]
-    models: Vec<Model>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SlashCommand {
-    name: String,
-    #[serde(default)]
-    description: String,
-    /// A shorter description, which the long ones come with.
-    menu_description: Option<String>,
-    #[serde(default)]
-    argument_hint: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Model {
-    value: String,
-    display_name: Option<String>,
-    description: Option<String>,
-    resolved_model: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "subtype", rename_all = "snake_case")]
-enum ControlRequest {
-    CanUseTool {
-        tool_name: String,
-        input: Value,
-    },
-    #[serde(other)]
-    Other,
 }
 
 #[cfg(test)]

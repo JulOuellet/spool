@@ -18,7 +18,8 @@ use serde_json::Value;
 use spool_api::chat::{StepView, SubagentStatus, SubagentView, ToolCall};
 use spool_core::items::ItemId;
 
-use super::{Block, ToolResult, describe, shortened};
+use super::agent::claude::protocol::Block;
+use super::{ToolResult, describe, shortened};
 
 const STEPS: usize = 5;
 const STEP_OUTPUT_LENGTH: usize = 2_000;
