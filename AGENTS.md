@@ -45,7 +45,9 @@ Managers are Claude Code processes that spoold keeps running
 root manager for the whole board and one manager per task; a chat's scope is
 `Scope::Root` or `Scope::Task(id)`.
 
-- A task manager does the task's work, through one subagent per item. Items
+- A task manager does the task's work itself, and through a subagent (one item each)
+  only for large or parallel items; its prompt also tells it to pick cheaper models for
+  mechanical subagent work and to ask for short reports, to spare the user's plan. Items
   have no session of their own. The board is the shared memory: managers and
   subagents record progress with `spool`.
 - A manager reaches the user through the queue (see "The queue" below): it
