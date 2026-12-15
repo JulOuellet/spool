@@ -20,8 +20,8 @@ work. The aim is less context switching.
   and carries on.
 - **Manager**: a Claude Code process that spool keeps running. There is one
   root manager for the whole board and one per task. A task's manager does the
-  task's work through subagents and records progress on the board with the
-  `spool` command.
+  task's work, itself or through subagents for large or parallel items, and
+  records progress on the board with the `spool` command.
 
 ## What it looks like in use
 
