@@ -145,6 +145,9 @@ pub(super) struct Model {
     pub(super) display_name: Option<String>,
     pub(super) description: Option<String>,
     pub(super) resolved_model: Option<String>,
+    /// Left out for a model without reasoning levels.
+    #[serde(default)]
+    pub(super) supported_effort_levels: Vec<String>,
 }
 
 #[derive(Deserialize)]

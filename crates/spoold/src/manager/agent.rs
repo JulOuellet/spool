@@ -43,10 +43,16 @@ pub(super) enum Ask {
     Interrupt,
     /// Answered with `Event::Offer`.
     Offer,
-    /// Answered with `Event::Model`, if the agent can say.
+    /// Answered with `Event::Model` and `Event::Effort`, as far as the agent can say.
     Model,
     /// Answered with `Event::ModelSet`, which hands `reply` back.
     SetModel { model: String, reply: Option<Reply> },
+    /// Sets the reasoning level, or with none goes back to the one the agent picks by
+    /// itself. Answered with `Event::EffortSet`, which hands `reply` back.
+    SetEffort {
+        effort: Option<String>,
+        reply: Option<Reply>,
+    },
     /// Answered with `Event::Context`, or not at all while the agent cannot count.
     Context,
     /// Answered with `Event::Limits`, which hands `reply` back.
@@ -82,6 +88,16 @@ pub(super) enum Event {
         /// As it was asked for.
         model: String,
         /// The model's full name if the agent gave one, or why it refused.
+        outcome: Result<Option<String>, String>,
+        reply: Option<Reply>,
+    },
+    /// The reasoning level the agent works at; none for a model that has no levels.
+    Effort(Option<String>),
+    EffortSet {
+        /// As it was asked for.
+        effort: Option<String>,
+        /// The level the agent works at now, which is not the one asked for when it did
+        /// not take it, or why it refused.
         outcome: Result<Option<String>, String>,
         reply: Option<Reply>,
     },
@@ -177,6 +193,9 @@ pub(super) struct Model {
     pub(super) description: String,
     /// The model's full name, when `value` is another name for it.
     pub(super) resolved: Option<String>,
+    /// The reasoning levels to ask for with `Ask::SetEffort`, lowest first; none for a
+    /// model without levels.
+    pub(super) efforts: Vec<String>,
 }
 
 /// What an agent says of a subagent, which it names by `id`.

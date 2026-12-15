@@ -156,6 +156,11 @@ pub struct ManagerModel {
     pub chosen: Option<String>,
     /// The full name of the model Claude Code last said it runs on.
     pub reported: Option<String>,
+    /// The reasoning level the user asked for, such as `high`; `None` while Claude Code
+    /// decides.
+    pub chosen_effort: Option<String>,
+    /// The level Claude Code last said it works at; `None` too for a model without levels.
+    pub reported_effort: Option<String>,
 }
 
 // Must match the CHECK constraint on chat_messages.role.
@@ -590,10 +595,13 @@ async fn find_model(
     conn: &mut SqliteConnection,
     task_id: Option<TaskId>,
 ) -> sqlx::Result<Option<ManagerModel>> {
-    sqlx::query_as("SELECT chosen, reported FROM manager_models WHERE task_id IS ?")
-        .bind(task_id)
-        .fetch_optional(conn)
-        .await
+    sqlx::query_as(
+        "SELECT chosen, reported, chosen_effort, reported_effort FROM manager_models \
+         WHERE task_id IS ?",
+    )
+    .bind(task_id)
+    .fetch_optional(conn)
+    .await
 }
 
 async fn upsert_model(
@@ -603,13 +611,17 @@ async fn upsert_model(
 ) -> sqlx::Result<()> {
     // The conflict is on the index that keeps one row per manager.
     sqlx::query(
-        "INSERT INTO manager_models (task_id, chosen, reported) VALUES (?, ?, ?) \
+        "INSERT INTO manager_models (task_id, chosen, reported, chosen_effort, reported_effort) \
+         VALUES (?, ?, ?, ?, ?) \
          ON CONFLICT (coalesce(task_id, 0)) \
-         DO UPDATE SET chosen = excluded.chosen, reported = excluded.reported",
+         DO UPDATE SET chosen = excluded.chosen, reported = excluded.reported, \
+         chosen_effort = excluded.chosen_effort, reported_effort = excluded.reported_effort",
     )
     .bind(task_id)
     .bind(&model.chosen)
     .bind(&model.reported)
+    .bind(&model.chosen_effort)
+    .bind(&model.reported_effort)
     .execute(conn)
     .await?;
     Ok(())
@@ -831,12 +843,15 @@ mod tests {
         assert_eq!(chat.model(Scope::Root).await.unwrap(), nothing);
 
         let default = ManagerModel {
-            chosen: None,
             reported: Some("claude-test-1".into()),
+            reported_effort: Some("medium".into()),
+            ..ManagerModel::default()
         };
         let quick = ManagerModel {
             chosen: Some("quick".into()),
             reported: Some("claude-quick-test".into()),
+            chosen_effort: Some("high".into()),
+            reported_effort: Some("high".into()),
         };
         chat.save_model(Scope::Root, &quick).await.unwrap();
         chat.save_model(Scope::Root, &default).await.unwrap();

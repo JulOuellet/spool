@@ -2,6 +2,8 @@
 # Stands in for Claude Code in tests: answers each line on stdin the way `claude` would
 # in its streaming JSON mode.
 model=claude-test-1
+# The reasoning level asked for; empty while none is.
+effort=
 # The tokens in the conversation: each message of the user adds some.
 context=0
 
@@ -9,6 +11,23 @@ context=0
 field() {
     rest=${1#*\"$2\":\"}
     echo "${rest%%\"*}"
+}
+
+# The reasoning level in force, as JSON, the way Claude Code 2.1.337 works it out: the one
+# asked for, lowered to the highest the model has; the model's own while none is asked
+# for; null for a model without levels.
+applied_effort() {
+    case "$model" in
+    claude-plain-test) echo null ;;
+    claude-quick-test)
+        case "$effort" in
+        '') echo '"low"' ;;
+        xhigh | max) echo '"high"' ;;
+        *) echo '"'"$effort"'"' ;;
+        esac
+        ;;
+    *) echo '"'"${effort:-medium}"'"' ;;
+    esac
 }
 
 # The lines about a subagent, shaped like those of Claude Code 2.1.337. A subagent is the
@@ -105,10 +124,23 @@ while IFS= read -r line; do
         echo '{"type":"result","subtype":"error_during_execution","is_error":true}'
         ;;
     *'"subtype":"initialize"'*)
-        echo '{"type":"control_response","response":{"subtype":"success","request_id":"'"$(field "$line" request_id)"'","response":{"commands":[{"name":"deploy","description":"Ship it (project)","argumentHint":"[target]"},{"name":"review","description":"A long text about when to review.","menuDescription":"Review the diff","argumentHint":""},{"name":"model","description":"Set the AI model","argumentHint":"<model>","builtin":true},{"name":"fast","description":"Toggle fast mode","argumentHint":"[on|off]"},{"name":"clear","description":"Start a new session","argumentHint":"[name]","aliases":["reset","new"]},{"name":"vim","description":"Edit like in vim","argumentHint":""},{"name":"__internal","description":"Not for people","argumentHint":""}],"models":[{"value":"default","resolvedModel":"claude-test-1","displayName":"Default (recommended)","description":"Test 1 · For everyday tasks"},{"value":"quick","resolvedModel":"claude-quick-test","displayName":"Quick","description":"Fastest"}],"account":{}}}}'
+        echo '{"type":"control_response","response":{"subtype":"success","request_id":"'"$(field "$line" request_id)"'","response":{"commands":[{"name":"deploy","description":"Ship it (project)","argumentHint":"[target]"},{"name":"review","description":"A long text about when to review.","menuDescription":"Review the diff","argumentHint":""},{"name":"model","description":"Set the AI model","argumentHint":"<model>","builtin":true},{"name":"effort","description":"Set the model'"'"'s effort level","argumentHint":"<low|medium|high|xhigh|max|auto|ultracode [on|off]>","builtin":true},{"name":"fast","description":"Toggle fast mode","argumentHint":"[on|off]"},{"name":"clear","description":"Start a new session","argumentHint":"[name]","aliases":["reset","new"]},{"name":"vim","description":"Edit like in vim","argumentHint":""},{"name":"__internal","description":"Not for people","argumentHint":""}],"models":[{"value":"default","resolvedModel":"claude-test-1","displayName":"Default (recommended)","description":"Test 1 · For everyday tasks","supportsEffort":true,"supportedEffortLevels":["low","medium","high","xhigh","max"],"supportsAdaptiveThinking":true},{"value":"quick","resolvedModel":"claude-quick-test","displayName":"Quick","description":"Fastest","supportsEffort":true,"supportedEffortLevels":["low","medium","high"]},{"value":"plain","resolvedModel":"claude-plain-test","displayName":"Plain","description":"Without reasoning levels","supportsThinkingOff":false}],"account":{}}}}'
         ;;
     *'"subtype":"get_settings"'*)
-        echo '{"type":"control_response","response":{"subtype":"success","request_id":"'"$(field "$line" request_id)"'","response":{"effective":{},"applied":{"model":"'"$model"'","effort":"medium"}}}}'
+        echo '{"type":"control_response","response":{"subtype":"success","request_id":"'"$(field "$line" request_id)"'","response":{"effective":{},"applied":{"model":"'"$model"'","effort":'"$(applied_effort)"',"advisor":null,"ultracode":false}}}}'
+        ;;
+    *'"subtype":"apply_flag_settings"'*)
+        # Claude Code agrees to any level, and keeps the one it had when it does not know
+        # the new one.
+        case "$line" in
+        *'"effortLevel":null'*) effort= ;;
+        *)
+            case "$(field "$line" effortLevel)" in
+            low | medium | high | xhigh | max) effort=$(field "$line" effortLevel) ;;
+            esac
+            ;;
+        esac
+        echo '{"type":"control_response","response":{"subtype":"success","request_id":"'"$(field "$line" request_id)"'"}}'
         ;;
     *'"subtype":"set_model"'*)
         id=$(field "$line" request_id)
@@ -117,7 +149,10 @@ while IFS= read -r line; do
             echo '{"type":"control_response","response":{"subtype":"error","request_id":"'"$id"'","error":"Model '"'nonsense'"' not found"}}'
             ;;
         *)
-            model=claude-$(field "$line" model)-test
+            case "$(field "$line" model)" in
+            default) model=claude-test-1 ;;
+            *) model=claude-$(field "$line" model)-test ;;
+            esac
             echo '{"type":"user","isReplay":true,"message":{"role":"user","content":"<local-command-stdout>Set model</local-command-stdout>"}}'
             echo '{"type":"control_response","response":{"subtype":"success","request_id":"'"$id"'","response":{"model":"'"$model"'"}}}'
             ;;

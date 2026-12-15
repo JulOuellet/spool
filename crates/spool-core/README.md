@@ -20,7 +20,7 @@ One file per domain in `src/`, with `items.rs` as the blueprint. Each holds:
 | `items` | Items, their statuses and dependencies (`ItemService`) |
 | `requests` | The queue: requests to the user, who raised them and their order (`RequestService`) |
 | `tasks` | Tasks, found by ref or id (`TaskService`) |
-| `chat` | Conversations with managers: sessions, messages, attached images, context usage, a manager's model (`ChatService`, `Scope`) |
+| `chat` | Conversations with managers: sessions, messages, attached images, context usage, a manager's model and reasoning level (`ChatService`, `Scope`) |
 | `settings` | Board-wide settings (`SettingsService`) |
 | `usage` | The Claude plan's limits as last reported (`UsageService`) |
 | `db` | Opening the database and finding its default path |

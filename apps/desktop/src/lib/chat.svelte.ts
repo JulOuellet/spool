@@ -28,6 +28,8 @@ const blank = () => ({
   approval: null as Approval | null,
   error: null as string | null,
   model: null as string | null,
+  // The reasoning level the manager works at.
+  effort: null as string | null,
   context: null as ContextUsage | null,
   subagents: [] as Subagent[],
 })
@@ -231,6 +233,12 @@ export function stop() {
 export function setModel(model: string) {
   chat.error = null
   send(api.setModel(model, chat.task))
+}
+
+// As for the model. Without a level, Claude Code picks the one it has for the model.
+export function setEffort(effort: string | null) {
+  chat.error = null
+  send(api.setEffort(effort, chat.task))
 }
 
 export function newConversation() {

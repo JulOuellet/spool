@@ -72,8 +72,9 @@ Bodies are JSON, with the types of [`spool-api`](../spool-api/README.md).
 | | `POST /chat/approval` | Answer a manager's question |
 | | `POST /chat/stop` | Interrupt the reply in progress |
 | | `POST /chat/conversations` | Start a new conversation |
-| | `GET /chat/commands` | The slash commands and models of the manager's Claude Code |
+| | `GET /chat/commands` | The slash commands and models (with their reasoning levels) of the manager's Claude Code |
 | | `POST /chat/model` | Change the manager's model |
+| | `POST /chat/effort` | Change the reasoning level the manager works at |
 | Terminal | `GET /terminal` | WebSocket to a chat's shell (`?task=&cols=&rows=`) |
 | Settings | `GET`, `PUT /settings` | Read or save the settings as one document |
 | Usage | `GET /usage` | The Claude plan's limits |

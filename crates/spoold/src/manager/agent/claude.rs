@@ -114,11 +114,9 @@ impl Claude {
     }
 
     pub(in crate::manager) async fn send(&mut self, ask: Ask) -> io::Result<()> {
-        let Some(message) = self.exchange.line_for(ask) else {
-            return Ok(());
-        };
-        let line = format!("{message}\n");
-        self.input.write_all(line.as_bytes()).await?;
+        let lines = self.exchange.lines_for(ask);
+        let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        self.input.write_all(text.as_bytes()).await?;
         self.input.flush().await
     }
 
@@ -161,12 +159,25 @@ struct Exchange {
 /// A request Claude Code has yet to answer.
 enum Pending {
     Offer,
-    /// The settings in force, which name the model the next reply will come from.
+    /// The settings in force, which name the model the next reply will come from and the
+    /// reasoning level it will be written at.
     Settings,
     /// How full the conversation's context is.
     Context,
     Model {
         model: String,
+        reply: Option<Reply>,
+    },
+    /// A change of the reasoning level, whose answer says nothing of what came of it.
+    /// That is told by the settings asked for right after, in the request `settings`.
+    Effort {
+        settings: String,
+    },
+    /// The settings in force after a change of the reasoning level.
+    EffortSettings {
+        effort: Option<String>,
+        /// Why Claude Code refused the change, if it did.
+        refused: Option<String>,
         reply: Option<Reply>,
     },
     /// How much of the plan is used.
@@ -176,8 +187,8 @@ enum Pending {
 }
 
 impl Exchange {
-    /// The line that puts `ask` to Claude Code, if it takes one.
-    fn line_for(&mut self, ask: Ask) -> Option<Value> {
+    /// The lines that put `ask` to Claude Code: one, as a rule.
+    fn lines_for(&mut self, ask: Ask) -> Vec<Value> {
         let line = match ask {
             Ask::Turn { text, images } => json!({
                 "type": "user",
@@ -211,18 +222,46 @@ impl Exchange {
                 let request = json!({ "subtype": "set_model", "model": model });
                 self.request(request, Pending::Model { model, reply })
             }
+            // Claude Code 2.1 answers this with a bare success, also for a level it does
+            // not know or that the model lacks. Requests are answered in order, so the
+            // settings asked for next are those the change left.
+            Ask::SetEffort { effort, reply } => {
+                let change = json!({
+                    "subtype": "apply_flag_settings",
+                    "settings": { "effortLevel": effort },
+                });
+                let settings_id = Uuid::new_v4().to_string();
+                let change = self.request(
+                    change,
+                    Pending::Effort {
+                        settings: settings_id.clone(),
+                    },
+                );
+                let pending = Pending::EffortSettings {
+                    effort,
+                    refused: None,
+                    reply,
+                };
+                self.pending.insert(settings_id.clone(), pending);
+                let settings = json!({
+                    "type": "control_request",
+                    "request_id": settings_id,
+                    "request": { "subtype": "get_settings" },
+                });
+                return vec![change, settings];
+            }
             // Claude Code answers at once, also during a turn, from what the model last
             // reported: no model is reached.
             Ask::Context => {
                 if !self.replied {
-                    return None;
+                    return Vec::new();
                 }
                 let request = json!({ "subtype": "get_context_usage", "detail": "summary" });
                 self.request(request, Pending::Context)
             }
             Ask::Limits { reply } => self.request(usage::request(), Pending::Usage { reply }),
         };
-        Some(line)
+        vec![line]
     }
 
     /// The line that asks Claude Code for something it answers with a `control_response`
@@ -327,10 +366,37 @@ impl Exchange {
     fn answered(&mut self, answer: Answer) {
         let refused = answer.error;
         let event = match self.pending.remove(&answer.request_id) {
-            // A Claude Code that cannot say leaves the model to the first turn.
-            Some(Pending::Settings) => answer.response["applied"]["model"]
-                .as_str()
-                .map(|model| Event::Model(model.to_owned())),
+            // A Claude Code that cannot say leaves the model to the first turn, and the
+            // chat without a level.
+            Some(Pending::Settings) => {
+                let applied = &answer.response["applied"];
+                let model = applied["model"].as_str();
+                self.events
+                    .extend(model.map(|model| Event::Model(model.to_owned())));
+                applied
+                    .get("effort")
+                    .map(|_| Event::Effort(effort(applied)))
+            }
+            Some(Pending::Effort { settings }) => {
+                if let Some(Pending::EffortSettings { refused: slot, .. }) =
+                    self.pending.get_mut(&settings)
+                {
+                    *slot = refused;
+                }
+                None
+            }
+            Some(Pending::EffortSettings {
+                effort: asked,
+                refused: change_refused,
+                reply,
+            }) => Some(Event::EffortSet {
+                effort: asked,
+                outcome: match change_refused.or(refused) {
+                    Some(error) => Err(error),
+                    None => Ok(effort(&answer.response["applied"])),
+                },
+                reply,
+            }),
             // A Claude Code that cannot count leaves the chat without a figure.
             Some(Pending::Context) => serde_json::from_value::<ContextAnswer>(answer.response)
                 .ok()
@@ -369,6 +435,12 @@ impl Exchange {
         };
         self.events.extend(event);
     }
+}
+
+/// The reasoning level in the `applied` part of Claude Code's settings: null for a model
+/// that has no levels.
+fn effort(applied: &Value) -> Option<String> {
+    applied["effort"].as_str().map(str::to_owned)
 }
 
 /// The content of a `user` line for Claude Code: plain text, or a list of blocks when
@@ -501,6 +573,7 @@ fn offer(offer: protocol::Offer) -> Offer {
         name: model.display_name.unwrap_or_else(|| model.value.clone()),
         description: model.description.unwrap_or_default(),
         resolved: model.resolved_model,
+        efforts: model.supported_effort_levels,
         value: model.value,
     };
     Offer {
@@ -531,9 +604,16 @@ mod tests {
 
     use super::*;
 
+    /// The line for an `ask` that takes one.
+    fn only_line(exchange: &mut Exchange, ask: Ask) -> Value {
+        let mut lines = exchange.lines_for(ask);
+        assert_eq!(lines.len(), 1);
+        lines.remove(0)
+    }
+
     /// The line for `ask`, and the id its answer is to carry.
     fn asked(exchange: &mut Exchange, ask: Ask) -> (Value, String) {
-        let line = exchange.line_for(ask).unwrap();
+        let line = only_line(exchange, ask);
         let id = line["request_id"].as_str().unwrap().to_owned();
         (line, id)
     }
@@ -580,7 +660,7 @@ mod tests {
             images: Vec::new(),
         };
         assert_eq!(
-            exchange.line_for(turn).unwrap(),
+            only_line(&mut exchange, turn),
             json!({ "type": "user", "message": { "role": "user", "content": "hello" } })
         );
 
@@ -602,7 +682,7 @@ mod tests {
             approval: approval(json!({ "command": "ls" })),
             allow: true,
         };
-        let line = exchange.line_for(allow).unwrap();
+        let line = only_line(&mut exchange, allow);
         assert_eq!(line["type"], "control_response");
         assert_eq!(line["response"]["request_id"], "r1");
         assert_eq!(
@@ -613,7 +693,7 @@ mod tests {
             approval: approval(json!({})),
             allow: false,
         };
-        let line = exchange.line_for(deny).unwrap();
+        let line = only_line(&mut exchange, deny);
         assert_eq!(line["response"]["response"]["behavior"], "deny");
     }
 
@@ -640,7 +720,18 @@ mod tests {
                 json!({ "applied": { "model": "claude-quick-test" } }),
             ),
         );
+        // A Claude Code that names no level says nothing of it.
         assert!(matches!(&events[..], [Event::Model(model)] if model == "claude-quick-test"));
+        let (_, settings) = asked(&mut exchange, Ask::Model);
+        let applied = json!({ "model": "claude-quick-test", "effort": "medium" });
+        let events = heard(
+            &mut exchange,
+            answer(&settings, json!({ "applied": applied })),
+        );
+        assert!(matches!(
+            &events[..],
+            [Event::Model(_), Event::Effort(Some(effort))] if effort == "medium"
+        ));
 
         let events = heard(
             &mut exchange,
@@ -671,7 +762,8 @@ mod tests {
             { "name": "__internal", "description": "Not for people" },
         ]);
         let models = json!([
-            { "value": "default", "resolvedModel": "claude-test-1", "displayName": "Default" },
+            { "value": "default", "resolvedModel": "claude-test-1", "displayName": "Default",
+              "supportsEffort": true, "supportedEffortLevels": ["low", "high"] },
             { "value": "quick" },
         ]);
         let events = heard(
@@ -697,6 +789,8 @@ mod tests {
                 ("quick", "quick", &None),
             ]
         );
+        assert_eq!(offer.models[0].efforts, ["low", "high"]);
+        assert!(offer.models[1].efforts.is_empty());
 
         // Answered once: the same line again says nothing, like any unknown answer.
         assert!(heard(&mut exchange, answer(&settings, json!({}))).is_empty());
@@ -733,10 +827,82 @@ mod tests {
         ));
     }
 
+    /// The two lines that ask for a reasoning level, and the ids of their answers.
+    fn effort_asked(exchange: &mut Exchange, effort: Option<&str>) -> (Value, String, String) {
+        let set = Ask::SetEffort {
+            effort: effort.map(str::to_owned),
+            reply: None,
+        };
+        let lines = exchange.lines_for(set);
+        let [change, settings] = &lines[..] else {
+            panic!("not a change and a question: {lines:?}");
+        };
+        assert_eq!(settings["request"], json!({ "subtype": "get_settings" }));
+        let id = |line: &Value| line["request_id"].as_str().unwrap().to_owned();
+        (change["request"].clone(), id(change), id(settings))
+    }
+
+    #[test]
+    fn a_change_of_level_is_followed_by_the_settings_it_left() {
+        let mut exchange = Exchange::default();
+        let applied = |effort: Value| json!({ "applied": { "model": "m", "effort": effort } });
+
+        let (change, changed, settings) = effort_asked(&mut exchange, Some("high"));
+        assert_eq!(
+            change,
+            json!({ "subtype": "apply_flag_settings", "settings": { "effortLevel": "high" } })
+        );
+        // Claude Code agrees without a word of what it made of the level.
+        assert!(heard(&mut exchange, answer(&changed, Value::Null)).is_empty());
+        let events = heard(&mut exchange, answer(&settings, applied(json!("high"))));
+        assert!(matches!(
+            &events[..],
+            [Event::EffortSet { effort: Some(asked), outcome: Ok(Some(now)), reply: None }]
+                if asked == "high" && now == "high"
+        ));
+
+        // A level it did not take leaves another one in force, or none.
+        let (_, changed, settings) = effort_asked(&mut exchange, Some("nonsense"));
+        heard(&mut exchange, answer(&changed, Value::Null));
+        let events = heard(&mut exchange, answer(&settings, applied(json!("high"))));
+        assert!(matches!(
+            &events[..],
+            [Event::EffortSet { effort: Some(asked), outcome: Ok(Some(now)), .. }]
+                if asked == "nonsense" && now == "high"
+        ));
+
+        // No level stands for Claude Code's own choice; a model without levels has none.
+        let (change, changed, settings) = effort_asked(&mut exchange, None);
+        assert_eq!(change["settings"], json!({ "effortLevel": null }));
+        heard(&mut exchange, answer(&changed, Value::Null));
+        let events = heard(&mut exchange, answer(&settings, applied(Value::Null)));
+        assert!(matches!(
+            &events[..],
+            [Event::EffortSet {
+                effort: None,
+                outcome: Ok(None),
+                ..
+            }]
+        ));
+
+        let (_, changed, settings) = effort_asked(&mut exchange, Some("low"));
+        let refusal = json!({
+            "type": "control_response",
+            "response": { "subtype": "error", "request_id": changed, "error": "Not now" },
+        });
+        assert!(heard(&mut exchange, refusal).is_empty());
+        let events = heard(&mut exchange, answer(&settings, applied(json!("high"))));
+        assert!(matches!(
+            &events[..],
+            [Event::EffortSet { outcome: Err(error), .. }] if error == "Not now"
+        ));
+        assert!(exchange.pending.is_empty());
+    }
+
     #[test]
     fn the_context_is_only_asked_for_once_a_model_has_answered() {
         let mut exchange = Exchange::default();
-        assert!(exchange.line_for(Ask::Context).is_none());
+        assert!(exchange.lines_for(Ask::Context).is_empty());
 
         // What Claude Code writes itself does not count, nor what a subagent's model does.
         let own =
@@ -748,7 +914,7 @@ mod tests {
             "message": { "model": "claude-subagent-1", "content": [] },
         });
         heard(&mut exchange, subagent);
-        assert!(exchange.line_for(Ask::Context).is_none());
+        assert!(exchange.lines_for(Ask::Context).is_empty());
 
         let reply = json!({
             "type": "assistant", "parent_tool_use_id": null,
@@ -1044,7 +1210,7 @@ mod tests {
             ("s1", Some("spool start 12"))
         );
         // A subagent's model says nothing of the manager's.
-        assert!(exchange.line_for(Ask::Context).is_none());
+        assert!(exchange.lines_for(Ask::Context).is_empty());
 
         let got = json!({
             "type": "user", "parent_tool_use_id": "toolu_1",

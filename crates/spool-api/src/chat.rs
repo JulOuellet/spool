@@ -112,6 +112,9 @@ pub struct ChatView {
     /// The model the manager runs on, as its Claude Code last said; `null` for a manager
     /// whose Claude Code never ran.
     pub model: Option<String>,
+    /// The reasoning level the manager works at, as its Claude Code last said, such as
+    /// `high`; `null` while that is unknown and for a model that has no levels.
+    pub effort: Option<String>,
     /// How full the conversation's context is; `null` until Claude Code has counted it,
     /// which it does once the manager has replied.
     pub context: Option<ContextView>,
@@ -179,8 +182,9 @@ pub struct StepView {
 }
 
 /// What a manager's Claude Code offers in the chat, as Claude Code itself reports it.
-/// Two commands are not for sending as messages: `model` is answered with
-/// `POST /chat/model`, and `clear` is spoold's own, for `POST /chat/conversations`.
+/// Three commands are not for sending as messages: `model` is answered with
+/// `POST /chat/model`, `effort` with `POST /chat/effort`, and `clear` is spoold's own, for
+/// `POST /chat/conversations`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CommandsView {
     pub commands: Vec<CommandView>,
@@ -209,6 +213,9 @@ pub struct ModelView {
     pub description: String,
     /// The full name of the model the value stands for, as `ChatView::model` reports it.
     pub resolved: Option<String>,
+    /// The reasoning levels the model can work at, lowest first, which `POST /chat/effort`
+    /// accepts while it is the manager's model; empty for a model without levels.
+    pub efforts: Vec<String>,
 }
 
 /// The model a manager should run on from now on.
@@ -216,6 +223,14 @@ pub struct ModelView {
 pub struct SetModel {
     /// A `value` of one of the manager's models.
     pub model: String,
+}
+
+/// The reasoning level a manager should work at from now on.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetEffort {
+    /// One of the `efforts` of the manager's model, or `null` to go back to the level
+    /// Claude Code picks for the model by itself.
+    pub effort: Option<String>,
 }
 
 /// What a manager is doing right now, and whether its chat holds something the user has

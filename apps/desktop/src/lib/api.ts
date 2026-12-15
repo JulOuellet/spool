@@ -133,6 +133,9 @@ export interface ChatView {
   error: string | null
   // The model the manager runs on; null for a manager whose Claude Code never ran.
   model: string | null
+  // The reasoning level the manager works at, such as `high`; null while that is unknown
+  // and for a model that has no levels.
+  effort: string | null
   // How full the conversation's context is; null until Claude Code has counted it, which
   // it does once the manager has replied.
   context: ContextUsage | null
@@ -214,6 +217,8 @@ export interface ModelView {
   description: string
   // The full name of the model the value stands for, as `ChatView.model` reports it.
   resolved: string | null
+  // The reasoning levels the model can work at, lowest first; none for a model without.
+  efforts: string[]
 }
 
 export interface CommandsView {
@@ -318,6 +323,9 @@ export const api = {
   commands: (task: number | null) => request<CommandsView>('GET', scoped('/chat/commands', task)),
   setModel: (model: string, task: number | null) =>
     request<void>('POST', scoped('/chat/model', task), { model }),
+  // Without a level, Claude Code goes back to the one it picks for the model.
+  setEffort: (effort: string | null, task: number | null) =>
+    request<void>('POST', scoped('/chat/effort', task), { effort }),
   // spoold has Claude Code read it again when what it has is over a minute old.
   usage: () => request<UsageView>('GET', '/usage'),
 }

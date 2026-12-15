@@ -322,6 +322,10 @@ enum Command {
         model: String,
         reply: Reply,
     },
+    SetEffort {
+        effort: Option<String>,
+        reply: Reply,
+    },
     /// Asks how much of the plan is used; answered once Claude Code has said.
     Usage {
         reply: Reply,
@@ -355,6 +359,9 @@ struct State {
     /// The model Claude Code last said it is running on, kept across restarts of spoold;
     /// unknown for a manager whose Claude Code never ran.
     model: Option<String>,
+    /// The reasoning level Claude Code last said it works at, kept like the model; none
+    /// too for a model that has no levels.
+    effort: Option<String>,
     /// How full the conversation's context is, as Claude Code last counted it, kept across
     /// restarts of spoold; unknown until the manager has replied in it.
     context: Option<ContextUsage>,
@@ -394,10 +401,16 @@ impl Manager {
             Some(session) => chat.context(&session.id).await?,
             None => None,
         };
-        let ManagerModel { chosen, reported } = chat.model(scope).await?;
+        let ManagerModel {
+            chosen,
+            reported,
+            chosen_effort,
+            reported_effort,
+        } = chat.model(scope).await?;
         let state = Arc::new(Mutex::new(State {
             session,
             model: reported,
+            effort: reported_effort,
             context,
             ..State::default()
         }));
@@ -418,6 +431,7 @@ impl Manager {
             progress_due: None,
             waking: Vec::new(),
             chosen_model: chosen,
+            chosen_effort,
             own_turn: None,
             ended: Vec::new(),
             owed: HashSet::new(),
@@ -460,6 +474,7 @@ impl Manager {
             }),
             error: state.error.clone(),
             model: state.model.clone(),
+            effort: state.effort.clone(),
             context: state
                 .context
                 .map(|ContextUsage { tokens, window }| ContextView { tokens, window }),
@@ -554,6 +569,17 @@ impl Manager {
         answered(answer).await
     }
 
+    /// Changes the reasoning level the manager works at, once Claude Code has taken it.
+    /// Without a level, Claude Code goes back to the one it picks for the model.
+    pub async fn set_effort(&self, effort: Option<String>) -> Result<(), Refusal> {
+        if lock(&self.state).busy {
+            return Err(Refusal::Busy);
+        }
+        let (reply, answer) = oneshot::channel();
+        self.send(Command::SetEffort { effort, reply }).await;
+        answered(answer).await
+    }
+
     async fn ask_usage(&self) -> Result<(), Refusal> {
         let (reply, answer) = oneshot::channel();
         self.send(Command::Usage { reply }).await;
@@ -601,6 +627,9 @@ struct Worker {
     /// The model the user chose, asked for again each time Claude Code is started,
     /// since it only holds for the process it was set in. Stored with `State::model`.
     chosen_model: Option<String>,
+    /// The reasoning level the user chose, asked for again like the model. Stored with
+    /// `State::effort`.
+    chosen_effort: Option<String>,
     /// Set while the turn being worked on is one the agent started by itself.
     own_turn: Option<OwnTurn>,
     /// The subagents that ended in the background during the turn being worked on. The
@@ -634,6 +663,9 @@ impl Worker {
                     Some(Command::NewConversation) => self.new_conversation().await,
                     Some(Command::Wake { reply }) => self.wake_for(reply).await,
                     Some(Command::SetModel { model, reply }) => self.set_model(model, reply).await,
+                    Some(Command::SetEffort { effort, reply }) => {
+                        self.set_effort(effort, reply).await
+                    }
                     Some(Command::Usage { reply }) => self.ask_usage_for(reply).await,
                     None => break,
                 },
@@ -742,7 +774,7 @@ impl Worker {
     }
 
     /// Starts the agent if it is not running, and asks it what it offers and which model
-    /// it runs on. None of that reaches a model.
+    /// and reasoning level it works with. None of that reaches a model.
     async fn wake(&mut self, session: &Session) -> Result<(), String> {
         if self.agent.is_some() {
             return Ok(());
@@ -753,7 +785,11 @@ impl Worker {
             let reply = None;
             self.ask(Ask::SetModel { model, reply }).await;
         }
-        // Asked last: requests are answered in order, so this tells the chosen model.
+        if let Some(effort) = self.chosen_effort.clone() {
+            let (effort, reply) = (Some(effort), None);
+            self.ask(Ask::SetEffort { effort, reply }).await;
+        }
+        // Asked last: requests are answered in order, so this tells what was chosen.
         self.ask(Ask::Model).await;
         self.ask_usage().await;
         Ok(())
@@ -792,6 +828,83 @@ impl Worker {
         }
     }
 
+    async fn set_effort(&mut self, effort: Option<String>, reply: Reply) {
+        if lock(&self.state).busy {
+            return drop(reply.send(Err("The manager is still working.".into())));
+        }
+        match self.awake().await {
+            Ok(()) => {
+                let reply = Some(reply);
+                self.ask(Ask::SetEffort { effort, reply }).await;
+            }
+            Err(message) => drop(reply.send(Err(message))),
+        }
+    }
+
+    /// Handles the agent's answer to a change of the reasoning level: `effort` was asked
+    /// for and `applied` is in force. Says whether the agent took the level.
+    async fn effort_set(
+        &mut self,
+        effort: Option<String>,
+        applied: Option<String>,
+        by_user: bool,
+    ) -> Result<(), String> {
+        // No level asked for leaves the choice to the agent, whatever it picks.
+        let taken = effort.is_none() || effort == applied;
+        lock(&self.state).effort = applied;
+        let refusal = match (&effort, taken) {
+            (Some(level), false) => Err(format!("The model cannot work at the level {level}.")),
+            _ => Ok(()),
+        };
+        if taken {
+            self.chosen_effort = effort;
+        } else if by_user {
+            // The agent may have settled on a level between the two: back to the choice
+            // that stood.
+            let (effort, reply) = (self.chosen_effort.clone(), None);
+            self.ask(Ask::SetEffort { effort, reply }).await;
+        }
+        self.keep_model().await;
+        self.changed();
+        refusal
+    }
+
+    /// After the user changed the model to `model`: a chosen reasoning level stays if the
+    /// new model has it, and gives way to the model's own otherwise. Either way the agent
+    /// is asked for the level now in force.
+    async fn model_changed(&mut self, model: &str) {
+        let lacking = self.chosen_effort.as_ref().is_some_and(|effort| {
+            let state = lock(&self.state);
+            let models = state.offer.iter().flat_map(|offer| &offer.models);
+            let named = |offered: &&agent::Model| {
+                offered.value == model || offered.resolved.as_deref() == Some(model)
+            };
+            models
+                .filter(named)
+                .any(|model| !model.efforts.contains(effort))
+        });
+        if lacking {
+            self.chosen_effort = None;
+            let (effort, reply) = (None, None);
+            self.ask(Ask::SetEffort { effort, reply }).await;
+        } else {
+            self.ask(Ask::Model).await;
+        }
+    }
+
+    /// Notes the reasoning level the agent says it works at, when that is news.
+    async fn works_at(&mut self, effort: Option<String>) {
+        {
+            let mut state = lock(&self.state);
+            if state.effort == effort {
+                return;
+            }
+            state.effort = effort;
+        }
+        self.keep_model().await;
+        self.changed();
+    }
+
     /// Notes the model Claude Code says it runs on, when that is news.
     async fn runs_on(&mut self, model: String) {
         {
@@ -807,9 +920,15 @@ impl Worker {
 
     /// Stores what the manager runs on, to show it and ask for it again after a restart.
     async fn keep_model(&self) {
+        let (reported, reported_effort) = {
+            let state = lock(&self.state);
+            (state.model.clone(), state.effort.clone())
+        };
         let model = ManagerModel {
             chosen: self.chosen_model.clone(),
-            reported: lock(&self.state).model.clone(),
+            reported,
+            chosen_effort: self.chosen_effort.clone(),
+            reported_effort,
         };
         if let Err(err) = self.chat.save_model(self.scope, &model).await {
             error!(%err, "could not save the manager's model");
@@ -876,10 +995,13 @@ impl Worker {
         self.waiting.retain(|(_, from)| *from == Sender::Queue);
         {
             let mut state = lock(&self.state);
-            // The model is the manager's, not the conversation's: the next one runs on it.
+            // The model is the manager's, not the conversation's: the next one runs on it,
+            // at the same reasoning level.
             let model = state.model.take();
+            let effort = state.effort.take();
             *state = State {
                 model,
+                effort,
                 ..State::default()
             };
         }
@@ -980,6 +1102,25 @@ impl Worker {
                 }
             }
             Event::Model(model) => self.runs_on(model).await,
+            Event::Effort(effort) => self.works_at(effort).await,
+            Event::EffortSet {
+                effort,
+                outcome,
+                reply,
+            } => {
+                let outcome = match outcome {
+                    Err(error) => Err(error),
+                    Ok(applied) => self.effort_set(effort, applied, reply.is_some()).await,
+                };
+                match reply {
+                    Some(reply) => drop(reply.send(outcome)),
+                    None => {
+                        if let Err(error) = outcome {
+                            warn!(%error, "the chosen reasoning level could not be set again");
+                        }
+                    }
+                }
+            }
             Event::Context(context) => self.counted(context).await,
             Event::Offer(offer) => {
                 let outcome = offer.map(|offer| lock(&self.state).offer = Some(offer));
@@ -995,6 +1136,10 @@ impl Worker {
                 let outcome = match outcome {
                     Err(error) => Err(error),
                     Ok(name) => {
+                        // A model asked for again at a start comes with its level.
+                        if reply.is_some() {
+                            self.model_changed(&model).await;
+                        }
                         self.chosen_model = Some(model);
                         if let Some(name) = name {
                             lock(&self.state).model = Some(name);
@@ -1438,6 +1583,7 @@ fn commands_view(offer: &Offer, terminal_only: &[String]) -> CommandsView {
                 name: model.name.clone(),
                 description: model.description.clone(),
                 resolved: model.resolved.clone(),
+                efforts: model.efforts.clone(),
             })
             .collect(),
     }
@@ -1729,8 +1875,9 @@ mod tests {
     async fn a_kept_model_gives_way_to_what_claude_code_says() {
         let manager = manager_running(FAKE_CLAUDE).await;
         let outdated = ManagerModel {
-            chosen: None,
             reported: Some("claude-test-0".into()),
+            reported_effort: Some("max".into()),
+            ..ManagerModel::default()
         };
         manager
             .chat
@@ -1741,10 +1888,165 @@ mod tests {
         let manager = restarted(&manager).await;
         let view = manager.view().await.unwrap();
         assert_eq!(view.model.as_deref(), Some("claude-test-0"));
+        assert_eq!(view.effort.as_deref(), Some("max"));
 
         manager.commands().await.unwrap();
-        let current = |view: &ChatView| view.model.as_deref() == Some("claude-test-1");
+        let current = |view: &ChatView| {
+            view.model.as_deref() == Some("claude-test-1")
+                && view.effort.as_deref() == Some("medium")
+        };
         eventually(&manager, current).await;
+    }
+
+    /// The view once the manager works at `effort`.
+    async fn at_effort(manager: &Manager, effort: Option<&str>) -> ChatView {
+        eventually(manager, |view| view.effort.as_deref() == effort).await
+    }
+
+    #[tokio::test]
+    async fn the_reasoning_level_is_known_before_the_first_message() {
+        let manager = manager_running(FAKE_CLAUDE).await;
+        assert_eq!(manager.view().await.unwrap().effort, None);
+
+        let offered = manager.commands().await.unwrap();
+        let view = at_effort(&manager, Some("medium")).await;
+        assert!(view.messages.is_empty() && !view.busy);
+        let efforts: Vec<_> = offered
+            .models
+            .iter()
+            .map(|model| (model.value.as_str(), model.efforts.join(" ")))
+            .collect();
+        assert_eq!(
+            efforts,
+            [
+                ("default", "low medium high xhigh max".to_owned()),
+                ("quick", "low medium high".to_owned()),
+                ("plain", String::new()),
+            ]
+        );
+
+        // It is the manager's, not the conversation's, and is kept like the model.
+        manager.new_conversation().await;
+        let view = eventually(&manager, |view| view.messages.is_empty()).await;
+        assert_eq!(view.effort.as_deref(), Some("medium"));
+        let view = restarted(&manager).await.view().await.unwrap();
+        assert_eq!(view.effort.as_deref(), Some("medium"));
+    }
+
+    #[tokio::test]
+    async fn the_chosen_reasoning_level_is_kept_until_another_is_chosen() {
+        let manager = manager_running(FAKE_CLAUDE).await;
+
+        manager.set_effort(Some("high".into())).await.unwrap();
+        let view = manager.view().await.unwrap();
+        assert_eq!(view.effort.as_deref(), Some("high"));
+        assert!(view.messages.is_empty());
+
+        // A new Claude Code process is asked for the level again: after a crash and a
+        // new conversation, and after a restart of spoold.
+        manager.say("please crash".into()).await.unwrap();
+        eventually(&manager, |view| view.error.is_some()).await;
+        manager.new_conversation().await;
+        eventually(&manager, |view| view.messages.is_empty()).await;
+        manager.set_model("quick".into()).await.unwrap();
+        at_effort(&manager, Some("high")).await;
+
+        let manager = restarted(&manager).await;
+        assert_eq!(
+            manager.view().await.unwrap().effort.as_deref(),
+            Some("high")
+        );
+        manager.commands().await.unwrap();
+        // The fake Claude Code is at `low` on this model unless it is asked for more.
+        manager.say("hello".into()).await.unwrap();
+        let view = eventually(&manager, |view| !view.busy && view.messages.len() == 3).await;
+        assert_eq!(view.effort.as_deref(), Some("high"));
+        let kept = manager.chat.model(Scope::Root).await.unwrap();
+        assert_eq!(kept.chosen_effort.as_deref(), Some("high"));
+
+        // Back to whatever Claude Code picks for the model.
+        manager.set_effort(None).await.unwrap();
+        assert_eq!(manager.view().await.unwrap().effort.as_deref(), Some("low"));
+        let kept = manager.chat.model(Scope::Root).await.unwrap();
+        assert_eq!(
+            (kept.chosen_effort, kept.reported_effort.as_deref()),
+            (None, Some("low"))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reasoning_level_the_model_lacks_is_refused() {
+        let manager = manager_running(FAKE_CLAUDE).await;
+        manager.set_effort(Some("low".into())).await.unwrap();
+        let refused = |level: &str| {
+            Err(Refusal::Claude(format!(
+                "The model cannot work at the level {level}."
+            )))
+        };
+
+        // Claude Code keeps the level it had when it does not know the new one.
+        let set = manager.set_effort(Some("nonsense".into())).await;
+        assert_eq!(set, refused("nonsense"));
+        assert_eq!(manager.view().await.unwrap().effort.as_deref(), Some("low"));
+
+        // It lowers one the model lacks to the highest it has; the choice that stood is
+        // put back.
+        manager.set_model("quick".into()).await.unwrap();
+        let set = manager.set_effort(Some("max".into())).await;
+        assert_eq!(set, refused("max"));
+        at_effort(&manager, Some("low")).await;
+        let kept = manager.chat.model(Scope::Root).await.unwrap();
+        assert_eq!(kept.chosen_effort.as_deref(), Some("low"));
+
+        manager.set_model("plain".into()).await.unwrap();
+        at_effort(&manager, None).await;
+        let set = manager.set_effort(Some("high".into())).await;
+        assert_eq!(set, refused("high"));
+    }
+
+    #[tokio::test]
+    async fn a_change_of_model_keeps_the_reasoning_level_the_new_model_has() {
+        let manager = manager_running(FAKE_CLAUDE).await;
+        let chosen = async |manager: &Manager| {
+            let kept = manager.chat.model(Scope::Root).await.unwrap();
+            kept.chosen_effort
+        };
+
+        manager.set_effort(Some("high".into())).await.unwrap();
+        manager.set_model("quick".into()).await.unwrap();
+        let view = at_effort(&manager, Some("high")).await;
+        assert_eq!(view.model.as_deref(), Some("claude-quick-test"));
+        assert_eq!(chosen(&manager).await.as_deref(), Some("high"));
+
+        manager.set_model("default".into()).await.unwrap();
+        manager.set_effort(Some("max".into())).await.unwrap();
+        // The new model lacks `max`: the choice is dropped for the model's own level,
+        // `low`, rather than the nearest one, `high`.
+        manager.set_model("quick".into()).await.unwrap();
+        at_effort(&manager, Some("low")).await;
+        assert_eq!(chosen(&manager).await, None);
+
+        // Without a choice, the level is each model's own.
+        manager.set_model("default".into()).await.unwrap();
+        at_effort(&manager, Some("medium")).await;
+        manager.set_model("plain".into()).await.unwrap();
+        at_effort(&manager, None).await;
+        assert_eq!(chosen(&manager).await, None);
+    }
+
+    #[tokio::test]
+    async fn the_reasoning_level_cannot_change_during_a_reply() {
+        let manager = manager_running(FAKE_CLAUDE).await;
+        manager.say("delete the old task".into()).await.unwrap();
+        eventually(&manager, |view| view.approval.is_some()).await;
+
+        let set = manager.set_effort(Some("high".into())).await;
+
+        assert_eq!(set, Err(Refusal::Busy));
+        assert_eq!(
+            manager.view().await.unwrap().effort.as_deref(),
+            Some("medium")
+        );
     }
 
     #[tokio::test]
@@ -1899,11 +2201,15 @@ mod tests {
         };
         assert_eq!(
             names(&offered),
-            ["deploy", "review", "model", "fast", "vim", "clear"]
+            [
+                "deploy", "review", "model", "effort", "fast", "vim", "clear"
+            ]
         );
-        let [deploy, review, _, fast, _, clear] = &offered.commands[..] else {
-            panic!("six commands");
+        let [deploy, review, _, effort, fast, _, clear] = &offered.commands[..] else {
+            panic!("seven commands");
         };
+        // Its levels depend on the model, so they are not choices of the command.
+        assert!(effort.choices.is_empty());
         assert_eq!(deploy.argument_hint, "[target]");
         assert!(deploy.choices.is_empty());
         assert_eq!(review.description, "Review the diff");
@@ -1917,7 +2223,11 @@ mod tests {
             .collect();
         assert_eq!(
             models,
-            [("default", "Default (recommended)"), ("quick", "Quick")]
+            [
+                ("default", "Default (recommended)"),
+                ("quick", "Quick"),
+                ("plain", "Plain")
+            ]
         );
         let view = manager.view().await.unwrap();
         assert!(view.messages.is_empty() && !view.busy);
@@ -1928,7 +2238,7 @@ mod tests {
         let offered = manager.commands().await.unwrap();
         assert_eq!(
             names(&offered),
-            ["deploy", "review", "model", "fast", "clear"]
+            ["deploy", "review", "model", "effort", "fast", "clear"]
         );
     }
 
