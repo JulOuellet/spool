@@ -68,7 +68,8 @@ root manager for the whole board and one manager per task; a chat's scope is
   to the end of a subagent that was started in a reported turn (see "Turns nobody
   asked for" below). What a manager hears from another one waits while it is busy;
   what the user types is refused then. `spool chat [task]` prints the end of a
-  conversation. spoold sets `SPOOL_MANAGER` (`root` or the task id) for its
+  conversation. spoold sets `SPOOL_MANAGER` (`root` or the task id; `chat:<id>` for a
+  standalone chat) for its
   managers, and `spool tell` only runs for `root`. Subagents inherit it, which
   is how what they raise in the queue is credited to their task's manager.
 - Workers never call each other: a task manager's worker sends a `Report` over
@@ -349,11 +350,62 @@ root manager for the whole board and one manager per task; a chat's scope is
   or click the round button shown meanwhile, which has a dot when something arrived.
 - In the app the chat is chosen explicitly and the board follows it, never the
   other way round (`chat.svelte.ts`, `Chat.svelte`).
-- Routes, all taking `?task=<ref or id>` for a task's manager: `GET /chat`,
+- Routes, all taking `?task=<ref or id>` for a task's manager or `?chat=<id>` for a
+  standalone chat (neither is the root manager, both are refused; `ScopeQuery` in
+  `spoold/src/routes/scope.rs` reads them for every such route): `GET /chat`,
   `POST /chat/messages`, `POST /chat/approval`, `POST /chat/stop` (interrupt the
   reply in progress), `POST /chat/conversations` (start a new one), `GET /chat/commands`,
   `POST /chat/model`, `POST /chat/effort`, `POST /chat/seen`; and `GET /chat/images/{id}`, which takes no task. The `chat_changed` and `chat_delta` events carry
-  `task_id` (`null` for the root manager).
+  `task_id` and `chat_id` (both `null` for the root manager), as do the entries of
+  `GET /chat/status`.
+
+## Standalone chats
+
+A standalone chat is a third kind of chat, next to the root manager and the task
+managers: Claude Code in a folder of the user's, belonging to no task
+(`Scope::Standalone(id)`, `spool-core/src/standalone.rs`, table `standalone_chats`).
+It is not a manager and does not get the manager instructions.
+
+- Created in the app with the `+` of the chat bar (`NewChat.svelte`): a folder, which
+  must exist (the default task folder is proposed), and a model, from the list the root
+  manager's `GET /chat/commands` gives, or Claude Code's own default. The chosen model is
+  stored like a manager's (`manager_models`) and asked for when Claude Code starts.
+- Its name is the last part of the folder, with a number when another chat, open or
+  closed, has it (`spool 2`). It can be renamed at any time, from the chat's header;
+  renaming never checks for doubles.
+- Everything a chat has works for it through the same code, because all of it is keyed
+  by scope: the conversation, images, slash commands, the model, context, subagents,
+  approvals, the terminal, drafts, history, the unread mark. `chat_sessions`,
+  `manager_models` and `requests` each have a `standalone_id` beside `task_id`.
+- Its instructions are `chat_prompt.md` alone: where it runs, that it may read the board
+  with `spool`, and that it reaches the user through the queue.
+- It is private to the user. The root manager is not told of its turns, `spool tell` and
+  `spool chat` take tasks only, and no command lists the chats; `spool queue` shows what
+  one raised as "a chat of the user's". This holds for the CLI, which is what managers
+  use; the HTTP API itself has no notion of who calls.
+- spoold sets `SPOOL_MANAGER=chat:<id>` for it, so `spool ask` raises a request as the
+  chat (`Raiser::Manager(Scope::Standalone(id))`, stored as `raised_by = 'standalone_chat'`).
+  The queue card names the chat, and handling the request puts the answer in the chat's
+  conversation, reopening the chat if it was closed.
+- Closing (`PUT /chats/{id}/closed`) hides it: its Claude Code and its terminal are
+  stopped, the conversation is kept, it is in no status list and takes no message
+  (`StandaloneService::find_open` refuses with `ChatClosed`). The creation dialog lists
+  the closed chats, to reopen or to delete for good (`DELETE /chats/{id}`), which removes
+  the conversations, messages, images, model and requests through the foreign keys; the
+  app drops its draft.
+- Routes: `GET`, `POST /chats`, `PATCH /chats/{id}` (rename), `PUT /chats/{id}/closed`,
+  `DELETE /chats/{id}`.
+- In the app the three kinds are told apart by a mark (`ChatIcon.svelte`: a board, a
+  diamond in the task's colour, a speech bubble) in the bar (`ChatBar.svelte`) and in the
+  header. A standalone chat's entry shows its name and the end of its folder, and has a
+  dashed outline. Showing one leaves the board where it is.
+- A chat cannot be attached to a task yet. Nothing prevents it: a chat's rows are found
+  by `standalone_id` alone.
+- Folders are chosen with the system's dialog in the Electron window:
+  `electron/preload.cjs` exposes one function, `spoolShell.pickFolder`, which asks the
+  main process (`pick-folder`) to show it. The page has no access to Node
+  (`contextIsolation`, no `nodeIntegration`, `sandbox`). In a plain browser there is no
+  bridge and the field (`FolderField.svelte`) is typed into.
 
 ## Terminals
 
@@ -470,8 +522,8 @@ The queue is the user's inbox. An entry is a request (`spool-core/src/requests.r
 table `requests`; "queue item" in what managers and the user read): what is
 needed from the user, raised by a manager or by the user.
 
-- A request has its text, who raised it (`Raiser`: the user, the root manager
-  or a task's manager), optionally the task it is about and one item of that
+- A request has its text, who raised it (`Raiser`: the user, the root manager,
+  a task's manager or a standalone chat), optionally the task it is about and one item of that
   task, and its place in the queue. It is not tied to an item: an item can have
   several requests, at once or over time, and its status does not touch them
   (a done item's requests stay).
@@ -490,7 +542,8 @@ needed from the user, raised by a manager or by the user.
   one who withdraws raised it.
 - Handled and withdrawn requests are not kept; the conversation of the manager
   who was told is the record.
-- Deleting a task deletes the requests about it and those its manager raised.
+- Deleting a task deletes the requests about it and those its manager raised;
+  deleting a standalone chat deletes those it raised.
   Deleting an item keeps its requests, without the item, so that the manager
   who asked still gets its answer.
 - Order: a request goes to the end, the front or a position

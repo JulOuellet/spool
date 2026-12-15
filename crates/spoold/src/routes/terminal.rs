@@ -5,9 +5,9 @@ use axum::response::Response;
 use axum::{Router, routing::get};
 use futures_util::{SinkExt, StreamExt};
 use spool_api::terminal::{ClientMessage, OpenTerminal};
-use spool_core::chat::Scope;
 use tokio::sync::broadcast::error::RecvError;
 
+use super::scope::ScopeQuery;
 use crate::error::ApiError;
 use crate::http::{ALLOWED_ORIGINS, AppState};
 use crate::terminal::{Size, Terminal};
@@ -18,6 +18,7 @@ pub fn router() -> Router<AppState> {
 
 async fn open(
     State(state): State<AppState>,
+    ScopeQuery(scope): ScopeQuery,
     Query(query): Query<OpenTerminal>,
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
@@ -33,10 +34,6 @@ async fn open(
         ));
     }
 
-    let scope = match query.task {
-        Some(task) => Scope::Task(state.tasks.find(&task).await?.id),
-        None => Scope::Root,
-    };
     let size = Size::new(query.cols, query.rows);
     let terminal = state
         .terminals

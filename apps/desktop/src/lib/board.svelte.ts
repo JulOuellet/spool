@@ -12,7 +12,8 @@ import {
   type TaskEdit,
   type TaskView,
 } from './api'
-import { appendDraft, chat, refreshChat } from './chat.svelte'
+import { appendDraft, chat, refreshChat, setChats } from './chat.svelte'
+import { standaloneScope } from './api'
 import { keepDrafts } from './drafts.svelte'
 import { coalesced } from './coalesce'
 import { addDays, today } from './dates'
@@ -141,14 +142,15 @@ let lastLoaded = ''
 // Agents change the board in bursts, so the reloads are coalesced.
 const refresh = coalesced(async () => {
   try {
-    const [tasks, items, queue, settings] = await Promise.all([
+    const [tasks, items, queue, settings, chats] = await Promise.all([
       api.tasks(),
       api.items(),
       api.queue(),
       api.settings(),
+      api.chats(),
     ])
     board.error = null
-    const loaded = JSON.stringify([tasks, items, queue, settings])
+    const loaded = JSON.stringify([tasks, items, queue, settings, chats])
     if (loaded === lastLoaded) return
     lastLoaded = loaded
     board.settings = settings
@@ -159,7 +161,8 @@ const refresh = coalesced(async () => {
       .map(toItem)
     board.queue = queue.map(toRequest)
     board.loaded = true
-    keepDrafts(tasks.map((task) => task.id))
+    setChats(chats)
+    keepDrafts([...tasks.map((task) => task.id), ...chats.map((chat) => standaloneScope(chat.id))])
     ui.layoutVersion++
   } catch {
     board.error = 'Cannot reach spoold. Is it running?'
@@ -169,7 +172,7 @@ const refresh = coalesced(async () => {
 // Starts following spoold. Returns a function that stops.
 export function connect(): () => void {
   refresh()
-  refreshChat(chat.task)
+  refreshChat(chat.scope)
   refreshUsage()
   const unfollowUsage = followUsage()
   const unsubscribe = subscribe({
@@ -212,6 +215,12 @@ export function toggleMenu(id: string, anchor: Element) {
 
 // A path with the home folder written as ~, which keeps the telling end of it in view.
 export const shortDir = (dir: string) => dir.replace(/^\/(home|Users)\/[^/]+/, '~')
+
+// The end of a folder's path, which is what tells folders apart, for where room is scarce.
+export function briefDir(dir: string): string {
+  const parts = shortDir(dir).split('/')
+  return parts.length > 3 ? `…/${parts.slice(-2).join('/')}` : parts.join('/')
+}
 
 // The folder a task's manager runs in, as far as the board knows it, for display.
 export function taskDir(task: Task): string {

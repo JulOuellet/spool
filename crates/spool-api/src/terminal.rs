@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 pub struct OpenTerminal {
     /// The task whose terminal it is, by ref or id; the root manager's without it.
     pub task: Option<String>,
+    /// The standalone chat whose terminal it is, by id. Not together with `task`.
+    pub chat: Option<i64>,
     pub cols: Option<u16>,
     pub rows: Option<u16>,
 }

@@ -36,6 +36,9 @@ work. The aim is less context switching.
   it wants approval for something. Messages can carry images. Typing `/` lists
   Claude Code's slash commands. The chat input shows the model and how full the
   conversation's context is.
+- Chats of your own, outside the tasks: Claude Code in a folder and on a model you
+  choose, with everything a manager's chat has. They are not managers, the managers
+  do not see them, and they can be closed, reopened, renamed and deleted.
 - Subagents a manager has running show as boxes above the chat input.
 - Each chat also has a terminal: a shell in that manager's folder.
 - Small meters show how much of the Claude plan's limits is used.
@@ -126,7 +129,7 @@ folder from the settings, else in `manager/tasks/<id>`.
 | `SPOOL_ADDR` | spoold, `spool` | Address spoold listens on and the CLI calls | `127.0.0.1:7878` |
 | `SPOOL_MANAGER_DIR` | spoold | Folder of the root manager | `manager` next to the database |
 | `SPOOL_CLAUDE` | spoold | Executable started for a manager | `claude` |
-| `SPOOL_MANAGER` | `spool` | Set by spoold for its managers: `root` or the task's id | unset |
+| `SPOOL_MANAGER` | `spool` | Set by spoold for its managers (`root` or the task's id) and for a chat of the user's (`chat:<id>`) | unset |
 | `VITE_SPOOL_URL` | the app, at build time | Base URL of spoold | `http://127.0.0.1:7878` |
 
 ## Status

@@ -216,12 +216,18 @@ mod tests {
     use std::time::Duration;
 
     use spool_core::settings::SettingsService;
+    use spool_core::standalone::{NewStandalone, StandaloneService};
     use spool_core::tasks::TaskService;
     use uuid::Uuid;
 
     use super::*;
 
     async fn terminals() -> (Terminals, std::path::PathBuf) {
+        let (terminals, folder, _) = terminals_and_chats().await;
+        (terminals, folder)
+    }
+
+    async fn terminals_and_chats() -> (Terminals, std::path::PathBuf, StandaloneService) {
         let dir = std::env::temp_dir().join(format!("spool-test-{}", Uuid::new_v4()));
         let pool = spool_core::db::open(&dir.join("spool.db")).await.unwrap();
         let config = Config {
@@ -229,12 +235,14 @@ mod tests {
             dir: dir.join("manager"),
             spool_addr: "127.0.0.1:1".into(),
         };
+        let chats = StandaloneService::new(pool.clone());
         let folders = Folders::new(
             config,
             TaskService::new(pool.clone()),
             SettingsService::new(pool),
+            chats.clone(),
         );
-        (Terminals::new(folders), dir.join("manager"))
+        (Terminals::new(folders), dir.join("manager"), chats)
     }
 
     /// Everything the terminal printed, once it contains `wanted`.
@@ -259,6 +267,29 @@ mod tests {
         output_with(&terminal, "in-manager-folder").await;
 
         assert!(folder.is_dir());
+    }
+
+    #[tokio::test]
+    async fn a_standalone_chat_has_a_shell_in_its_folder_unless_it_is_closed() {
+        let (terminals, _, chats) = terminals_and_chats().await;
+        let folder = std::env::temp_dir().join(format!("spool-test-chat-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let new = NewStandalone {
+            dir: folder.to_string_lossy().into_owned(),
+            model: None,
+        };
+        let chat = chats.create(new).await.unwrap();
+        let scope = Scope::Standalone(chat.id);
+
+        let terminal = terminals.open(scope, None).await.unwrap();
+        terminal.write(b"echo in-$(basename $PWD)-fol''der\n");
+        let name = folder.file_name().unwrap().to_string_lossy();
+        output_with(&terminal, &format!("in-{name}-folder")).await;
+
+        chats.set_closed(chat.id, true).await.unwrap();
+        terminals.close(scope);
+        let refused = terminals.open(scope, None).await;
+        assert!(refused.is_err_and(|message| message.contains("closed")));
     }
 
     #[tokio::test]

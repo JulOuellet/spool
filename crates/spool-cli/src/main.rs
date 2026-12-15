@@ -384,7 +384,10 @@ fn main() -> anyhow::Result<()> {
                 bail!("only the main manager tells task managers what to do");
             }
             let url = format!("http://{addr}/chat/instructions");
-            let scope = ChatScope { task: Some(task) };
+            let scope = ChatScope {
+                task: Some(task),
+                chat: None,
+            };
             let body = SendMessage {
                 body: message.join(" "),
                 images: Vec::new(),
@@ -396,7 +399,7 @@ fn main() -> anyhow::Result<()> {
         }
         Command::Chat { task, last } => {
             let of_task = task.is_some();
-            let scope = ChatScope { task };
+            let scope = ChatScope { task, chat: None };
             let response = send(
                 client.get(format!("http://{addr}/chat")).query(&scope),
                 &addr,
@@ -413,19 +416,30 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Who runs this command: the manager spoold started it for, or one of its subagents,
-/// which inherit `SPOOL_MANAGER`; the user without it.
+/// Who runs this command: the manager or the standalone chat spoold started it for, or one
+/// of its subagents, which inherit `SPOOL_MANAGER`; the user without it.
 fn raiser() -> anyhow::Result<Raiser> {
     match std::env::var("SPOOL_MANAGER") {
         Err(_) => Ok(Raiser::User),
-        Ok(manager) if manager == "root" => Ok(Raiser::RootManager),
-        Ok(manager) => {
-            let task_id = manager.parse().with_context(|| {
-                format!("SPOOL_MANAGER is neither `root` nor a task id: {manager}")
-            })?;
-            Ok(Raiser::TaskManager { task_id })
-        }
+        Ok(manager) => raiser_named(&manager),
     }
+}
+
+/// What spoold sets `SPOOL_MANAGER` to: `root`, a task's id, or `chat:` and the id of a
+/// standalone chat.
+fn raiser_named(manager: &str) -> anyhow::Result<Raiser> {
+    let id = |text: &str| {
+        text.parse().with_context(|| {
+            format!("SPOOL_MANAGER is neither `root`, a task id nor `chat:<id>`: {manager}")
+        })
+    };
+    Ok(match manager.strip_prefix("chat:") {
+        Some(chat) => Raiser::StandaloneChat { chat_id: id(chat)? },
+        None if manager == "root" => Raiser::RootManager,
+        None => Raiser::TaskManager {
+            task_id: id(manager)?,
+        },
+    })
 }
 
 fn set_item_status(
@@ -728,6 +742,8 @@ fn print_queue(queue: &[RequestView], tasks: &[TaskView]) {
             Raiser::TaskManager { task_id } => {
                 format!("the manager of {}", task_label(Some(task_id), tasks))
             }
+            // The user's standalone chats are not the managers' to know: no name.
+            Raiser::StandaloneChat { .. } => "a chat of the user's".to_owned(),
         };
         let item = request
             .item_id
@@ -809,5 +825,25 @@ fn status_label(status: Status) -> &'static str {
         Status::InProgress => "in progress",
         Status::Blocked => "blocked",
         Status::Done => "done",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spool_manager_names_the_root_manager_a_task_or_a_standalone_chat() {
+        assert_eq!(raiser_named("root").unwrap(), Raiser::RootManager);
+        assert_eq!(
+            raiser_named("12").unwrap(),
+            Raiser::TaskManager { task_id: 12 }
+        );
+        assert_eq!(
+            raiser_named("chat:3").unwrap(),
+            Raiser::StandaloneChat { chat_id: 3 }
+        );
+        assert!(raiser_named("chat:").is_err());
+        assert!(raiser_named("main").is_err());
     }
 }

@@ -1,5 +1,6 @@
-// The conversations with the managers, kept current through spoold's event stream. One
-// is shown at a time: the root manager's, or one task's manager's.
+// The conversations with the managers and the standalone chats, kept current through
+// spoold's event stream. One is shown at a time: the root manager's, one task's manager's,
+// or a standalone chat's.
 
 import {
   api,
@@ -7,6 +8,10 @@ import {
   type ChatMessage,
   type ContextUsage,
   type ManagerStatus,
+  type Scope,
+  scopeOf,
+  standaloneScope,
+  type StandaloneView,
   type Subagent,
 } from './api'
 import { coalesced } from './coalesce'
@@ -35,9 +40,11 @@ const blank = () => ({
 })
 
 export const chat = $state({
-  // Whose conversation is shown: a task's id, or null for the root manager.
-  task: null as number | null,
+  // Whose conversation is shown.
+  scope: null as Scope,
   ...blank(),
+  // The standalone chats, closed ones included.
+  chats: [] as StandaloneView[],
   // What every manager is doing and which chats are unread, for the markers on chats and
   // tasks.
   statuses: [] as ManagerStatus[],
@@ -69,11 +76,11 @@ document.addEventListener('visibilitychange', attend)
 $effect.root(() => {
   $effect(() => {
     const reading = chat.open && chat.mode === 'chat' && chat.attended
-    const status = reading ? statusOf(chat.task) : undefined
+    const status = reading ? statusOf(chat.scope) : undefined
     if (!status?.unread) return
     // Gone at once here; spoold's answer would only come with the next reload.
     status.unread = null
-    api.seen(chat.task).catch(() => {})
+    api.seen(chat.scope).catch(() => {})
   })
 })
 
@@ -84,13 +91,13 @@ let lastReload = -Infinity
 let reloadTimer: ReturnType<typeof setTimeout> | undefined
 // The chat whose manager was last asked for its model, which a manager that never ran
 // does not know: undefined for none yet.
-let askedModelOf: number | null | undefined
+let askedModelOf: Scope | undefined
 
-// Called when the conversation of `taskId` changed (null for the root manager). The shown
-// one is reloaded at once after a quiet moment; changes that follow closely share a reload.
-export function refreshChat(taskId: number | null) {
+// Called when the conversation of `scope` changed. The shown one is reloaded at once after
+// a quiet moment; changes that follow closely share a reload.
+export function refreshChat(scope: Scope) {
   refreshStatuses()
-  if (taskId !== chat.task) return
+  if (scope !== chat.scope) return
   const wait = lastReload + RELOAD_MS - performance.now()
   if (wait <= 0) reloadShown()
   else reloadTimer ??= setTimeout(reloadShown, wait)
@@ -104,18 +111,18 @@ function reloadShown() {
 }
 
 const refreshShown = coalesced(async () => {
-  const taskId = chat.task
+  const scope = chat.scope
   try {
-    const view = await api.chat(taskId)
+    const view = await api.chat(scope)
     // The user may have switched to another chat while this was loading.
-    if (taskId !== chat.task) return
+    if (scope !== chat.scope) return
     pendingDraft = ''
     Object.assign(chat, { ...view, messages: merged(chat.messages, view.messages) })
-    if (view.model === null && askedModelOf !== taskId) {
-      askedModelOf = taskId
-      // Listing the commands starts the manager's Claude Code, which tells spoold its
+    if (view.model === null && askedModelOf !== scope) {
+      askedModelOf = scope
+      // Listing the commands starts the chat's Claude Code, which tells spoold its
       // model. No model is reached, and spoold announces the answer.
-      api.commands(taskId).catch(() => {})
+      api.commands(scope).catch(() => {})
     }
   } catch {
     // The board already reports that spoold cannot be reached.
@@ -151,8 +158,8 @@ const DRAFT_MS = 100
 let pendingDraft = ''
 let draftTimer: ReturnType<typeof setTimeout> | undefined
 
-export function appendDraft(taskId: number | null, text: string) {
-  if (taskId !== chat.task) return
+export function appendDraft(scope: Scope, text: string) {
+  if (scope !== chat.scope) return
   pendingDraft += text
   draftTimer ??= setTimeout(() => {
     draftTimer = undefined
@@ -161,8 +168,8 @@ export function appendDraft(taskId: number | null, text: string) {
   }, DRAFT_MS)
 }
 
-export function statusOf(taskId: number | null): ManagerStatus | undefined {
-  return chat.statuses.find((status) => status.task_id === taskId)
+export function statusOf(scope: Scope): ManagerStatus | undefined {
+  return chat.statuses.find((status) => scopeOf(status.task_id, status.chat_id) === scope)
 }
 
 // Whether a running subagent of some manager works on the item.
@@ -170,12 +177,12 @@ export function workedOn(itemId: number): boolean {
   return chat.statuses.some((status) => status.items.includes(itemId))
 }
 
-// Shows a manager's conversation. Moving around the board never does this by itself.
-export function selectChat(taskId: number | null) {
+// Shows a conversation. Moving around the board never does this by itself.
+export function selectChat(scope: Scope) {
   chat.open = true
   chat.selections++
-  if (taskId === chat.task) return
-  chat.task = taskId
+  if (scope === chat.scope) return
+  chat.scope = scope
   pendingDraft = ''
   Object.assign(chat, blank())
   refreshStatuses()
@@ -195,18 +202,18 @@ async function send(request: Promise<unknown>) {
 // `images` are the files attached to the message, each in base64. Answers whether spoold
 // took the message.
 export async function say(body: string, images: string[] = []): Promise<boolean> {
-  const task = chat.task
+  const scope = chat.scope
   // Shown as working at once; spoold confirms through the event stream.
   chat.busy = true
   chat.error = null
   lastReload = -Infinity
   try {
-    await api.say(body, images, task)
+    await api.say(body, images, scope)
     return true
   } catch (error) {
     // A message spoold refused, such as one with an image it cannot take, starts nothing.
     // The user may have switched to another chat meanwhile, which this does not concern.
-    if (task === chat.task) {
+    if (scope === chat.scope) {
       chat.busy = false
       chat.error = error instanceof Error ? error.message : String(error)
     }
@@ -216,7 +223,7 @@ export async function say(body: string, images: string[] = []): Promise<boolean>
 
 export function answer(allow: boolean) {
   chat.approval = null
-  send(api.answerApproval(allow, chat.task))
+  send(api.answerApproval(allow, chat.scope))
 }
 
 export function setChatWidth(width: number) {
@@ -226,21 +233,77 @@ export function setChatWidth(width: number) {
 
 // Interrupts the reply the manager is working on.
 export function stop() {
-  send(api.stop(chat.task))
+  send(api.stop(chat.scope))
 }
 
 // The header shows the new model once spoold announces it through the event stream.
 export function setModel(model: string) {
   chat.error = null
-  send(api.setModel(model, chat.task))
+  send(api.setModel(model, chat.scope))
 }
 
 // As for the model. Without a level, Claude Code picks the one it has for the model.
 export function setEffort(effort: string | null) {
   chat.error = null
-  send(api.setEffort(effort, chat.task))
+  send(api.setEffort(effort, chat.scope))
 }
 
 export function newConversation() {
-  send(api.newConversation(chat.task))
+  send(api.newConversation(chat.scope))
+}
+
+// The standalone chat that is shown, if one is.
+export function shownStandalone(): StandaloneView | undefined {
+  return chat.chats.find((standalone) => standaloneScope(standalone.id) === chat.scope)
+}
+
+// Takes in the standalone chats as spoold has them. One that was closed or deleted while
+// it was shown, here or by another window, gives way to the main manager.
+export function setChats(chats: StandaloneView[]) {
+  chat.chats = chats
+  const shown = typeof chat.scope === 'string'
+  if (shown && shownStandalone()?.closed_at !== null) selectChat(null)
+}
+
+function keepChat(standalone: StandaloneView) {
+  const others = chat.chats.filter((other) => other.id !== standalone.id)
+  chat.chats = [...others, standalone].sort((a, b) => a.id - b.id)
+}
+
+// Creates a standalone chat in `dir` and shows it. `model` is one of Claude Code's, or
+// null to let it decide. Fails with spoold's reason, such as a folder that does not exist.
+export async function createChat(dir: string, model: string | null) {
+  const created = await api.createChat(dir, model)
+  keepChat(created)
+  selectChat(standaloneScope(created.id))
+}
+
+export function renameChat(id: number, name: string) {
+  send(api.renameChat(id, name).then(keepChat))
+}
+
+// Closing hides a chat and stops what it runs; its conversation is kept for a reopening.
+export function closeChat(id: number) {
+  send(api.setChatClosed(id, true).then(setShown))
+}
+
+export async function reopenChat(id: number) {
+  await send(api.setChatClosed(id, false).then(keepChat))
+  selectChat(standaloneScope(id))
+}
+
+// For good: its conversations go with it.
+export function deleteChat(id: number) {
+  send(api.deleteChat(id).then(() => setChats(chat.chats.filter((other) => other.id !== id))))
+}
+
+function setShown(standalone: StandaloneView) {
+  keepChat(standalone)
+  setChats(chat.chats)
+}
+
+// Shows a standalone chat, unless it is closed.
+export function showStandalone(id: number) {
+  const open = chat.chats.some((standalone) => standalone.id === id && !standalone.closed_at)
+  if (open) selectChat(standaloneScope(id))
 }

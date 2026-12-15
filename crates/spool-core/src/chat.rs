@@ -2,6 +2,7 @@ use chrono::{DateTime, Utc};
 use sqlx::{SqliteConnection, SqlitePool};
 
 use crate::items::ItemId;
+use crate::standalone::StandaloneId;
 use crate::tasks::TaskId;
 use crate::{Error, Result};
 
@@ -99,18 +100,46 @@ pub struct Image {
     pub data: Vec<u8>,
 }
 
-/// Whose conversations: the root manager's, or one task's manager's.
+/// Whose conversations: the root manager's, one task's manager's, or those of a standalone
+/// chat, which belongs to no task and is no manager.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Scope {
     Root,
     Task(TaskId),
+    Standalone(StandaloneId),
 }
 
 impl Scope {
     pub fn task_id(self) -> Option<TaskId> {
         match self {
-            Scope::Root => None,
             Scope::Task(id) => Some(id),
+            Scope::Root | Scope::Standalone(_) => None,
+        }
+    }
+
+    pub fn standalone_id(self) -> Option<StandaloneId> {
+        match self {
+            Scope::Standalone(id) => Some(id),
+            Scope::Root | Scope::Task(_) => None,
+        }
+    }
+
+    // A scope as the tables hold it: two columns, of which at most one is set.
+    fn of(task: Option<TaskId>, standalone: Option<StandaloneId>) -> Self {
+        match (task, standalone) {
+            (Some(task), _) => Scope::Task(task),
+            (None, Some(standalone)) => Scope::Standalone(standalone),
+            (None, None) => Scope::Root,
+        }
+    }
+
+    // What a row that refers to a task or a chat that does not exist was refused for.
+    fn missing(self, err: sqlx::Error) -> Error {
+        let refused = matches!(&err, sqlx::Error::Database(db) if db.is_foreign_key_violation());
+        match self {
+            Scope::Task(task) if refused => Error::TaskNotFound(task.0.to_string()),
+            Scope::Standalone(chat) if refused => Error::ChatNotFound(chat.0),
+            _ => err.into(),
         }
     }
 }
@@ -149,7 +178,8 @@ pub struct ContextUsage {
     pub window: i64,
 }
 
-/// What a manager runs on, kept so that it holds across restarts of the daemon.
+/// What a manager, or a standalone chat, runs on, kept so that it holds across restarts of
+/// the daemon.
 #[derive(Debug, Clone, Default, PartialEq, Eq, sqlx::FromRow)]
 pub struct ManagerModel {
     /// What the user asked for, such as `opus`; `None` while Claude Code decides.
@@ -263,20 +293,15 @@ impl ChatService {
     /// Starts a new conversation, which becomes the scope's current one.
     pub async fn start_session(&self, scope: Scope, id: &str) -> Result<Session> {
         let mut conn = self.pool.acquire().await?;
-        insert_session(&mut conn, id, scope.task_id())
+        insert_session(&mut conn, id, scope)
             .await
-            .map_err(|err| match (&err, scope) {
-                (sqlx::Error::Database(db), Scope::Task(task)) if db.is_foreign_key_violation() => {
-                    Error::TaskNotFound(task.0.to_string())
-                }
-                _ => err.into(),
-            })
+            .map_err(|err| scope.missing(err))
     }
 
     /// The scope's most recent conversation, if it has had one.
     pub async fn current_session(&self, scope: Scope) -> Result<Option<Session>> {
         let mut conn = self.pool.acquire().await?;
-        Ok(find_current_session(&mut conn, scope.task_id()).await?)
+        Ok(find_current_session(&mut conn, scope).await?)
     }
 
     /// How full the conversation's context was when last saved, if it ever was.
@@ -300,36 +325,32 @@ impl ChatService {
     /// Clears the mark of the scope's current conversation. Says whether there was one.
     pub async fn mark_seen(&self, scope: Scope) -> Result<bool> {
         let mut conn = self.pool.acquire().await?;
-        Ok(clear_unread(&mut conn, scope.task_id()).await?)
+        Ok(clear_unread(&mut conn, scope).await?)
     }
 
-    /// The scopes whose current conversation holds something the user has not seen.
+    /// The scopes whose current conversation holds something the user has not seen. A
+    /// closed standalone chat is not among them.
     pub async fn unread(&self) -> Result<Vec<(Scope, Unread)>> {
         let mut conn = self.pool.acquire().await?;
         let marks = list_unread(&mut conn).await?;
         Ok(marks
             .into_iter()
-            .map(|(task, unread)| (task.map_or(Scope::Root, Scope::Task), unread))
+            .map(|(task, standalone, unread)| (Scope::of(task, standalone), unread))
             .collect())
     }
 
     /// What the scope's manager runs on, as far as it was ever saved.
     pub async fn model(&self, scope: Scope) -> Result<ManagerModel> {
         let mut conn = self.pool.acquire().await?;
-        let model = find_model(&mut conn, scope.task_id()).await?;
+        let model = find_model(&mut conn, scope).await?;
         Ok(model.unwrap_or_default())
     }
 
     pub async fn save_model(&self, scope: Scope, model: &ManagerModel) -> Result<()> {
         let mut conn = self.pool.acquire().await?;
-        upsert_model(&mut conn, scope.task_id(), model)
+        upsert_model(&mut conn, scope, model)
             .await
-            .map_err(|err| match (&err, scope) {
-                (sqlx::Error::Database(db), Scope::Task(task)) if db.is_foreign_key_violation() => {
-                    Error::TaskNotFound(task.0.to_string())
-                }
-                _ => err.into(),
-            })
+            .map_err(|err| scope.missing(err))
     }
 
     pub async fn append(&self, session_id: &str, role: Role, body: &str) -> Result<Message> {
@@ -503,30 +524,34 @@ impl ChatService {
 async fn insert_session(
     conn: &mut SqliteConnection,
     id: &str,
-    task_id: Option<TaskId>,
+    scope: Scope,
 ) -> sqlx::Result<Session> {
     sqlx::query_as(
-        "INSERT INTO chat_sessions (id, task_id) VALUES (?, ?) \
+        "INSERT INTO chat_sessions (id, task_id, standalone_id) VALUES (?, ?, ?) \
          RETURNING id, task_id, created_at, false AS has_replies",
     )
     .bind(id)
-    .bind(task_id)
+    .bind(scope.task_id())
+    .bind(scope.standalone_id())
     .fetch_one(conn)
     .await
 }
 
+// The scope of a row is told by two columns, both null for the root manager. `IS` also
+// matches when both sides are null, which `=` does not.
 async fn find_current_session(
     conn: &mut SqliteConnection,
-    task_id: Option<TaskId>,
+    scope: Scope,
 ) -> sqlx::Result<Option<Session>> {
-    // `IS` also matches when both sides are null, which `=` does not.
     sqlx::query_as(
         "SELECT id, task_id, created_at, \
          EXISTS (SELECT 1 FROM chat_messages WHERE session_id = chat_sessions.id AND role IN ('manager', 'tool')) \
          AS has_replies \
-         FROM chat_sessions WHERE task_id IS ? ORDER BY rowid DESC LIMIT 1",
+         FROM chat_sessions WHERE task_id IS ? AND standalone_id IS ? \
+         ORDER BY rowid DESC LIMIT 1",
     )
-    .bind(task_id)
+    .bind(scope.task_id())
+    .bind(scope.standalone_id())
     .fetch_optional(conn)
     .await
 }
@@ -571,21 +596,29 @@ async fn update_unread(
     Ok(())
 }
 
-async fn clear_unread(conn: &mut SqliteConnection, task_id: Option<TaskId>) -> sqlx::Result<bool> {
+async fn clear_unread(conn: &mut SqliteConnection, scope: Scope) -> sqlx::Result<bool> {
     let cleared = sqlx::query(
         "UPDATE chat_sessions SET unread = NULL WHERE unread IS NOT NULL \
-         AND rowid = (SELECT max(rowid) FROM chat_sessions WHERE task_id IS ?)",
+         AND rowid = (SELECT max(rowid) FROM chat_sessions \
+                      WHERE task_id IS ? AND standalone_id IS ?)",
     )
-    .bind(task_id)
+    .bind(scope.task_id())
+    .bind(scope.standalone_id())
     .execute(conn)
     .await?;
     Ok(cleared.rows_affected() > 0)
 }
 
-async fn list_unread(conn: &mut SqliteConnection) -> sqlx::Result<Vec<(Option<TaskId>, Unread)>> {
+async fn list_unread(
+    conn: &mut SqliteConnection,
+) -> sqlx::Result<Vec<(Option<TaskId>, Option<StandaloneId>, Unread)>> {
     sqlx::query_as(
-        "SELECT task_id, unread FROM chat_sessions AS current WHERE unread IS NOT NULL \
-         AND rowid = (SELECT max(rowid) FROM chat_sessions WHERE task_id IS current.task_id)",
+        "SELECT task_id, standalone_id, unread FROM chat_sessions AS current \
+         WHERE unread IS NOT NULL \
+         AND rowid = (SELECT max(rowid) FROM chat_sessions WHERE task_id IS current.task_id \
+                      AND standalone_id IS current.standalone_id) \
+         AND NOT EXISTS (SELECT 1 FROM standalone_chats \
+                         WHERE id = current.standalone_id AND closed_at IS NOT NULL)",
     )
     .fetch_all(conn)
     .await
@@ -593,31 +626,34 @@ async fn list_unread(conn: &mut SqliteConnection) -> sqlx::Result<Vec<(Option<Ta
 
 async fn find_model(
     conn: &mut SqliteConnection,
-    task_id: Option<TaskId>,
+    scope: Scope,
 ) -> sqlx::Result<Option<ManagerModel>> {
     sqlx::query_as(
         "SELECT chosen, reported, chosen_effort, reported_effort FROM manager_models \
-         WHERE task_id IS ?",
+         WHERE task_id IS ? AND standalone_id IS ?",
     )
-    .bind(task_id)
+    .bind(scope.task_id())
+    .bind(scope.standalone_id())
     .fetch_optional(conn)
     .await
 }
 
-async fn upsert_model(
+pub(crate) async fn upsert_model(
     conn: &mut SqliteConnection,
-    task_id: Option<TaskId>,
+    scope: Scope,
     model: &ManagerModel,
 ) -> sqlx::Result<()> {
-    // The conflict is on the index that keeps one row per manager.
+    // The conflict is on the index that keeps one row per chat.
     sqlx::query(
-        "INSERT INTO manager_models (task_id, chosen, reported, chosen_effort, reported_effort) \
-         VALUES (?, ?, ?, ?, ?) \
-         ON CONFLICT (coalesce(task_id, 0)) \
+        "INSERT INTO manager_models \
+         (task_id, standalone_id, chosen, reported, chosen_effort, reported_effort) \
+         VALUES (?, ?, ?, ?, ?, ?) \
+         ON CONFLICT (coalesce(task_id, 0), coalesce(standalone_id, 0)) \
          DO UPDATE SET chosen = excluded.chosen, reported = excluded.reported, \
          chosen_effort = excluded.chosen_effort, reported_effort = excluded.reported_effort",
     )
-    .bind(task_id)
+    .bind(scope.task_id())
+    .bind(scope.standalone_id())
     .bind(&model.chosen)
     .bind(&model.reported)
     .bind(&model.chosen_effort)
@@ -1227,6 +1263,75 @@ mod tests {
         assert!(history.iter().all(|message| {
             message.subagent_end.is_none() && message.subagent_id.is_none() && !message.starts_turn
         }));
+    }
+
+    #[tokio::test]
+    async fn a_standalone_chat_is_a_scope_of_its_own() {
+        use crate::standalone::{NewStandalone, StandaloneService};
+
+        let (chat, tasks) = services().await;
+        let chats = StandaloneService::new(chat.pool.clone());
+        // The first task and the first chat share the id 1.
+        let export = Scope::Task(task(&tasks, "export").await);
+        let new = NewStandalone {
+            dir: "/work/spool".to_owned(),
+            model: None,
+        };
+        let standalone = Scope::Standalone(chats.create(new).await.unwrap().id);
+        assert_eq!(export.task_id().map(|id| id.0), Some(1));
+        assert_eq!(standalone.standalone_id().map(|id| id.0), Some(1));
+
+        chat.start_session(Scope::Root, "root-1").await.unwrap();
+        chat.start_session(export, "export-1").await.unwrap();
+        assert_eq!(current_id(&chat, standalone).await, None);
+        chat.start_session(standalone, "chat-1").await.unwrap();
+        chat.start_session(standalone, "chat-2").await.unwrap();
+        assert_eq!(
+            current_id(&chat, standalone).await.as_deref(),
+            Some("chat-2")
+        );
+        assert_eq!(
+            current_id(&chat, Scope::Root).await.as_deref(),
+            Some("root-1")
+        );
+        assert_eq!(current_id(&chat, export).await.as_deref(), Some("export-1"));
+
+        chat.mark_unread("chat-2", Unread::Failed).await.unwrap();
+        chat.mark_unread("root-1", Unread::Finished).await.unwrap();
+        assert!(!chat.mark_seen(export).await.unwrap());
+        assert!(chat.mark_seen(Scope::Root).await.unwrap());
+        assert_eq!(chat.unread().await.unwrap(), [(standalone, Unread::Failed)]);
+        assert!(chat.mark_seen(standalone).await.unwrap());
+        assert_eq!(chat.unread().await.unwrap(), []);
+
+        let quick = ManagerModel {
+            chosen: Some("quick".into()),
+            reported: Some("claude-quick-test".into()),
+            ..ManagerModel::default()
+        };
+        let default = ManagerModel {
+            reported: Some("claude-test-1".into()),
+            ..ManagerModel::default()
+        };
+        chat.save_model(standalone, &default).await.unwrap();
+        chat.save_model(standalone, &quick).await.unwrap();
+        chat.save_model(export, &default).await.unwrap();
+        assert_eq!(chat.model(standalone).await.unwrap(), quick);
+        assert_eq!(chat.model(export).await.unwrap(), default);
+        assert_eq!(
+            chat.model(Scope::Root).await.unwrap(),
+            ManagerModel::default()
+        );
+
+        let missing = Scope::Standalone(StandaloneId(42));
+        assert!(matches!(
+            chat.start_session(missing, "x").await,
+            Err(Error::ChatNotFound(42))
+        ));
+        assert!(matches!(
+            chat.save_model(missing, &quick).await,
+            Err(Error::ChatNotFound(42))
+        ));
     }
 
     #[tokio::test]

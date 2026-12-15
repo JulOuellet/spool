@@ -71,6 +71,10 @@ Managers and the rest:
 | `spool settings` | Show the settings |
 | `spool settings task-dir [<dir> \| --clear]` | Set or clear the default folder for tasks without one |
 
+The user's standalone chats have no commands: managers neither see nor reach
+them. One of them can use `spool` like anyone, and what it raises with
+`spool ask` is its own (`SPOOL_MANAGER=chat:<id>`).
+
 Dates are `YYYY-MM-DD`.
 
 ## Tests

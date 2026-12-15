@@ -3,6 +3,7 @@
   import { addItem, addTask, closeMenu, findTask, ui } from './board.svelte'
   import { today } from './dates'
   import { focus } from './focus'
+  import FolderField from './FolderField.svelte'
 
   // The id of the task in view, if any; new items go to it.
   let { task: taskId }: { task: string | null } = $props()
@@ -57,10 +58,9 @@
       <input bind:value={draft.title} placeholder="What is it?" aria-label="Title" required use:focus />
       <input bind:value={draft.ref} placeholder="Ref, such as a Jira key (optional)" aria-label="Ref" />
       <input bind:value={draft.link} placeholder="Link (optional)" aria-label="Link" />
-      <input
+      <FolderField
         bind:value={draft.dir}
         placeholder="Folder, as a full path (optional)"
-        aria-label="Folder"
         title="Where the task's work happens; its manager runs there"
       />
       <div class="dates">

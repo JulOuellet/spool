@@ -73,6 +73,7 @@ impl Events {
                     .event("chat_delta")
                     .json_data(ChatDelta {
                         task_id: task_id(scope),
+                        chat_id: chat_id(scope),
                         text,
                     })
                     .unwrap_or_else(|_| chat_changed(scope)),
@@ -88,6 +89,7 @@ impl Events {
 fn chat_changed(scope: Scope) -> SseEvent {
     let payload = ChatChanged {
         task_id: task_id(scope),
+        chat_id: chat_id(scope),
     };
     SseEvent::default()
         .event("chat_changed")
@@ -97,6 +99,10 @@ fn chat_changed(scope: Scope) -> SseEvent {
 
 fn task_id(scope: Scope) -> Option<i64> {
     scope.task_id().map(|id| id.0)
+}
+
+fn chat_id(scope: Scope) -> Option<i64> {
+    scope.standalone_id().map(|id| id.0)
 }
 
 fn named(event: &str) -> SseEvent {

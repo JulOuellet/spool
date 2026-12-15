@@ -8,6 +8,7 @@ use spool_core::chat::ChatService;
 use spool_core::items::ItemService;
 use spool_core::requests::RequestService;
 use spool_core::settings::SettingsService;
+use spool_core::standalone::StandaloneService;
 use spool_core::tasks::TaskService;
 use tower_http::cors::CorsLayer;
 
@@ -26,6 +27,7 @@ pub struct AppState {
     pub requests: RequestService,
     pub tasks: TaskService,
     pub settings: SettingsService,
+    pub chats: StandaloneService,
     pub chat: ChatService,
     pub events: Events,
     pub managers: Managers,
@@ -49,6 +51,12 @@ impl FromRef<AppState> for RequestService {
 impl FromRef<AppState> for TaskService {
     fn from_ref(state: &AppState) -> Self {
         state.tasks.clone()
+    }
+}
+
+impl FromRef<AppState> for StandaloneService {
+    fn from_ref(state: &AppState) -> Self {
+        state.chats.clone()
     }
 }
 
@@ -78,6 +86,7 @@ pub fn router(state: AppState) -> Router {
         .merge(routes::items::router())
         .merge(routes::requests::router())
         .merge(routes::settings::router())
+        .merge(routes::standalone::router())
         .merge(routes::tasks::router())
         .merge(routes::terminal::router())
         .merge(routes::usage::router())
@@ -125,4 +134,48 @@ async fn health() -> Json<Health> {
         status: "ok".into(),
         version: env!("CARGO_PKG_VERSION").into(),
     })
+}
+
+/// A whole daemon on a scratch database, for tests of the routes. Its managers run the
+/// stand-in for Claude Code.
+#[cfg(test)]
+pub async fn test_state() -> AppState {
+    use spool_core::usage::UsageService;
+
+    use crate::manager::{Config, Folders};
+
+    let dir = std::env::temp_dir().join(format!("spool-test-{}", uuid::Uuid::new_v4()));
+    let pool = spool_core::db::open(&dir.join("spool.db")).await.unwrap();
+    let config = Config {
+        program: concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-claude.sh").into(),
+        dir: dir.join("manager"),
+        spool_addr: "127.0.0.1:1".into(),
+    };
+    let events = Events::new();
+    let tasks = TaskService::new(pool.clone());
+    let settings = SettingsService::new(pool.clone());
+    let chats = StandaloneService::new(pool.clone());
+    let folders = Folders::new(config, tasks.clone(), settings.clone(), chats.clone());
+    let chat = ChatService::new(pool.clone());
+    let usage = PlanUsage::new(UsageService::new(pool.clone()), events.clone());
+    let items = ItemService::new(pool.clone());
+    let managers = Managers::new(
+        folders.clone(),
+        chat.clone(),
+        items.clone(),
+        events.clone(),
+        usage.clone(),
+    );
+    AppState {
+        items,
+        requests: RequestService::new(pool),
+        tasks,
+        settings,
+        chats,
+        chat,
+        events,
+        managers,
+        terminals: Terminals::new(folders),
+        usage,
+    }
 }

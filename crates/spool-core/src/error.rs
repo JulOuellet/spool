@@ -32,6 +32,14 @@ pub enum Error {
     RequestNotFound(i64),
     #[error("the item does not belong to that task")]
     ItemOfAnotherTask,
+    #[error("no chat has id {0}")]
+    ChatNotFound(i64),
+    #[error("the chat {0:?} is closed; reopen it first")]
+    ChatClosed(String),
+    #[error("a chat needs a folder to run in")]
+    EmptyFolder,
+    #[error("name must not be empty")]
+    EmptyName,
     #[error("database error")]
     Database(#[from] sqlx::Error),
 }

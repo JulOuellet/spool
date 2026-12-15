@@ -1,11 +1,14 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-/// Query parameters of the chat routes: which manager is meant.
+/// Query parameters of the chat routes: which chat is meant. The root manager's without
+/// any; naming both a task and a standalone chat is refused.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ChatScope {
-    /// The ref or id of a task, for that task's manager. Absent for the root manager.
+    /// The ref or id of a task, for that task's manager.
     pub task: Option<String>,
+    /// The id of a standalone chat.
+    pub chat: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -233,13 +236,18 @@ pub struct SetEffort {
     pub effort: Option<String>,
 }
 
-/// What a manager is doing right now, and whether its chat holds something the user has
-/// not seen. Managers that have not been spoken to since spoold started are idle, and
-/// listed only when their chat is unread.
+/// What a manager, or a standalone chat, is doing right now, and whether its chat holds
+/// something the user has not seen. Those that have not been spoken to since spoold
+/// started are idle, and listed only when their chat is unread. A closed standalone chat
+/// is never listed.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ManagerStatus {
-    /// The task whose manager it is; `null` for the root manager.
+    /// The task whose manager it is; `null` for the root manager and for a standalone
+    /// chat.
     pub task_id: Option<i64>,
+    /// The standalone chat it is, which is no manager; `null` for a manager.
+    #[serde(default)]
+    pub chat_id: Option<i64>,
     /// Whether it is working on a reply or has a subagent running.
     pub busy: bool,
     /// Whether it is waiting for the user to approve something.
@@ -263,13 +271,19 @@ pub enum Unread {
 /// Payload of the `chat_changed` event: whose conversation changed.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct ChatChanged {
-    /// The task whose manager it is; `null` for the root manager.
+    /// The task whose manager it is; `null` for the root manager and for a standalone
+    /// chat.
     pub task_id: Option<i64>,
+    /// The standalone chat it is; `null` for a manager.
+    #[serde(default)]
+    pub chat_id: Option<i64>,
 }
 
 /// Payload of the `chat_delta` event: the next piece of the reply being written.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatDelta {
     pub task_id: Option<i64>,
+    #[serde(default)]
+    pub chat_id: Option<i64>,
     pub text: String,
 }

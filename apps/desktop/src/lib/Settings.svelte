@@ -1,6 +1,7 @@
 <script lang="ts">
   // The settings page, laid over the whole window. One section per subject.
   import { board, saveSettings, ui } from './board.svelte'
+  import FolderField from './FolderField.svelte'
 
   const saved = $derived(board.settings.default_task_dir ?? '')
   // svelte-ignore state_referenced_locally
@@ -30,14 +31,15 @@
         <label for="default-task-dir">Default task folder</label>
         <p>
           The manager of a task runs here unless the task has a folder of its own. Without a
-          default, spool keeps an empty folder for each such task.
+          default, spool keeps an empty folder for each such task. A new chat outside the
+          tasks starts here too, unless another folder is chosen for it.
         </p>
         <div class="field">
-          <input
+          <FolderField
             id="default-task-dir"
             bind:value={dir}
+            label="Default task folder"
             placeholder="A full path, such as /home/me/code/app"
-            spellcheck="false"
           />
           <button class="primary" disabled={!changed}>Save</button>
         </div>
@@ -116,22 +118,8 @@
     gap: 0.5rem;
   }
 
-  input {
+  .field :global(.folder) {
     flex: 1;
-    min-width: 0;
-    padding: 0.45rem 0.6rem;
-    font:
-      13px ui-monospace,
-      monospace;
-    color: inherit;
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-  }
-
-  input:focus {
-    outline: none;
-    border-color: var(--accent);
   }
 
   button:disabled {
