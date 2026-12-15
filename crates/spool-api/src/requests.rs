@@ -12,6 +12,10 @@ pub enum Raiser {
     TaskManager {
         task_id: i64,
     },
+    /// A standalone chat, which is told like a manager.
+    StandaloneChat {
+        chat_id: i64,
+    },
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

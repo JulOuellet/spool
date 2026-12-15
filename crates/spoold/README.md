@@ -34,7 +34,7 @@ only.
 | --- | --- |
 | `main.rs` | Startup, configuration from the environment, shutdown |
 | `http.rs` | The router, shared state, CORS, and the layer that announces changes |
-| `routes/` | One file per area: `items`, `requests` (the queue), `tasks`, `chat`, `terminal`, `settings`, `usage` |
+| `routes/` | One file per area: `items`, `requests` (the queue), `tasks`, `chat`, `standalone` (the user's own chats), `scope` (which chat a request means), `terminal`, `settings`, `usage` |
 | `events.rs` | The event stream |
 | `manager.rs`, `manager/subagents.rs` | The managers and what is known of their subagents |
 | `manager/agent.rs`, `manager/agent/claude*` | What a manager asks of its agent and hears from it, and Claude Code as that agent |
@@ -75,14 +75,19 @@ Bodies are JSON, with the types of [`spool-api`](../spool-api/README.md).
 | | `GET /chat/commands` | The slash commands and models (with their reasoning levels) of the manager's Claude Code |
 | | `POST /chat/model` | Change the manager's model |
 | | `POST /chat/effort` | Change the reasoning level the manager works at |
-| Terminal | `GET /terminal` | WebSocket to a chat's shell (`?task=&cols=&rows=`) |
+| Chats | `GET`, `POST /chats` | The standalone chats, closed ones included; create one in a folder, on a model |
+| | `PATCH /chats/{id}` | Rename one |
+| | `PUT /chats/{id}/closed` | Close one (its Claude Code and terminal stop) or reopen it |
+| | `DELETE /chats/{id}` | Delete one and its conversations for good |
+| Terminal | `GET /terminal` | WebSocket to a chat's shell (`?task=` or `?chat=`, `&cols=&rows=`) |
 | Settings | `GET`, `PUT /settings` | Read or save the settings as one document |
 | Usage | `GET /usage` | The Claude plan's limits |
 | Events | `GET /events` | The event stream |
 | | `GET /health` | Status and version |
 
-The chat routes mean the root manager without `?task=`, and that task's
-manager with it. `GET /chat/images/{id}` takes no task.
+The chat routes mean the root manager without `?task=`, that task's manager
+with it, and a standalone chat with `?chat=<id>`; both together are refused.
+`GET /chat/images/{id}` takes neither, and `POST /chat/instructions` only a task.
 
 ## Events
 
@@ -92,8 +97,8 @@ requests in the other direction stay plain HTTP.
 | Event | Meaning |
 | --- | --- |
 | `board_changed` | Something changed. Sent after every successful `POST`, `PUT`, `PATCH` or `DELETE`, by a layer in `http.rs`, so new routes need no extra code. Also sent to a client that fell behind. |
-| `chat_changed` | A conversation changed. Carries `task_id` (`null` for the root manager). |
-| `chat_delta` | The next piece of a manager's reply (`task_id`, `text`). |
+| `chat_changed` | A conversation changed. Carries `task_id` and `chat_id` (both `null` for the root manager). |
+| `chat_delta` | The next piece of a manager's reply (`task_id`, `chat_id`, `text`). |
 | `usage_changed` | The plan's limits changed. |
 
 ## Allowed origins
@@ -108,7 +113,9 @@ A manager is a `claude` process in streaming JSON mode, one JSON document per
 line on stdin and stdout. spoold starts it when the manager is first sent a
 message and resumes its conversation after a restart. The root manager runs in
 the manager folder; a task's manager in the task's folder, else the default
-task folder from the settings, else `manager/tasks/<id>`. Each gets
+task folder from the settings, else `manager/tasks/<id>`. A standalone chat
+runs in its own folder, with a short prompt of its own instead of the manager
+instructions, and its turns are reported to nobody. Each gets
 `SPOOL_ADDR` and `SPOOL_MANAGER` in its environment so that `spool` reaches
 this spoold.
 

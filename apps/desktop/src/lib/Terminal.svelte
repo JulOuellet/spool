@@ -1,13 +1,13 @@
 <script lang="ts">
-  // A chat's terminal: a shell that spoold runs in the manager's folder. The shell keeps
+  // A chat's terminal: a shell that spoold runs in the chat's folder. The shell keeps
   // running while this is not shown; on return spoold replays its recent output.
   import { FitAddon } from '@xterm/addon-fit'
   import { Terminal } from '@xterm/xterm'
   import '@xterm/xterm/css/xterm.css'
   import { onMount } from 'svelte'
-  import { terminalUrl } from './api'
+  import { terminalUrl, type Scope } from './api'
 
-  let { task }: { task: number | null } = $props()
+  let { scope }: { scope: Scope } = $props()
 
   let host: HTMLElement
   // Whether the connection is gone: the shell exited, or spoold cannot be reached.
@@ -43,7 +43,7 @@
     }
     const connect = () => {
       closed = false
-      socket = new WebSocket(terminalUrl(task, terminal.cols, terminal.rows))
+      socket = new WebSocket(terminalUrl(scope, terminal.cols, terminal.rows))
       socket.binaryType = 'arraybuffer'
       socket.onmessage = (event) => terminal.write(new Uint8Array(event.data))
       socket.onclose = () => (closed = true)

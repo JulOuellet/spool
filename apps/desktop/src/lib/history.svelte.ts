@@ -1,7 +1,7 @@
 // The up and down arrows in the chat input walk through the prompts sent in the shown
 // conversation, as in a shell.
 
-import type { ChatMessage } from './api'
+import type { ChatMessage, Scope } from './api'
 import { chat } from './chat.svelte'
 
 // What the user typed, oldest first. A prompt sent several times in a row counts once.
@@ -11,7 +11,7 @@ export function prompts(messages: ChatMessage[]): string[] {
 }
 
 const walk = $state({
-  task: null as number | null,
+  scope: null as Scope,
   // How many prompts back the input is: 0 for the draft.
   back: 0,
   // What the input held before the walk began.
@@ -21,7 +21,7 @@ const walk = $state({
 
 // Whether `text` is a prompt the walk put in the input, not edited since.
 export function recalled(text: string): boolean {
-  return walk.back > 0 && walk.task === chat.task && text === walk.shown
+  return walk.back > 0 && walk.scope === chat.scope && text === walk.shown
 }
 
 // The next walk starts from the newest prompt.
@@ -40,7 +40,7 @@ export function recall(event: KeyboardEvent, text: string): string {
   }
 
   const list = prompts(chat.messages)
-  const back = walk.task === chat.task ? Math.min(walk.back, list.length) : 0
+  const back = walk.scope === chat.scope ? Math.min(walk.back, list.length) : 0
   const next = back + step
   if (next < 0 || next > list.length) return text
 
@@ -51,7 +51,7 @@ export function recall(event: KeyboardEvent, text: string): string {
 
   event.preventDefault()
   if (back === 0) walk.draft = text
-  walk.task = chat.task
+  walk.scope = chat.scope
   walk.back = next
   walk.shown = next === 0 ? walk.draft : list[list.length - next]
   return walk.shown

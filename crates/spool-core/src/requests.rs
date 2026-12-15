@@ -3,6 +3,7 @@ use sqlx::{SqliteConnection, SqlitePool};
 
 use crate::chat::Scope;
 use crate::items::{self, ItemId};
+use crate::standalone::StandaloneId;
 use crate::tasks::{self, TaskId};
 use crate::{Error, Result};
 
@@ -14,6 +15,7 @@ pub struct RequestId(pub i64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Raiser {
     User,
+    /// The agent of a chat: a manager, or a standalone chat.
     Manager(Scope),
 }
 
@@ -80,24 +82,28 @@ impl RequestService {
         if new.item.is_some() && named_task.is_some_and(|task| item_task != Some(task)) {
             return Err(Error::ItemOfAnotherTask);
         }
-        let manager_task = match new.raised_by {
-            Raiser::Manager(Scope::Task(task)) => Some(task),
-            Raiser::User | Raiser::Manager(Scope::Root) => None,
+        let (manager_task, standalone) = match new.raised_by {
+            Raiser::Manager(scope) => (scope.task_id(), scope.standalone_id()),
+            Raiser::User => (None, None),
         };
         let row = NewRow {
             body,
             raised_by: RaisedBy::of(new.raised_by),
             manager_task_id: manager_task,
+            standalone_id: standalone,
             task_id: named_task.or(item_task).or(manager_task),
             item_id: new.item,
         };
 
         let mut ids = ids_in_order(&mut tx).await?;
         let id = insert(&mut tx, &row).await.map_err(|err| match &err {
-            // The item and the named task were found above, which leaves the manager's.
-            sqlx::Error::Database(db) if db.is_foreign_key_violation() => {
-                Error::TaskNotFound(manager_task.map_or_else(String::new, |id| id.0.to_string()))
-            }
+            // The item and the named task were found above, which leaves who raised it.
+            sqlx::Error::Database(db) if db.is_foreign_key_violation() => match standalone {
+                Some(chat) => Error::ChatNotFound(chat.0),
+                None => Error::TaskNotFound(
+                    manager_task.map_or_else(String::new, |id| id.0.to_string()),
+                ),
+            },
             _ => err.into(),
         })?;
         let index = match new.place {
@@ -156,6 +162,7 @@ enum RaisedBy {
     User,
     RootManager,
     TaskManager,
+    StandaloneChat,
 }
 
 impl RaisedBy {
@@ -164,17 +171,19 @@ impl RaisedBy {
             Raiser::User => Self::User,
             Raiser::Manager(Scope::Root) => Self::RootManager,
             Raiser::Manager(Scope::Task(_)) => Self::TaskManager,
+            Raiser::Manager(Scope::Standalone(_)) => Self::StandaloneChat,
         }
     }
 }
 
-// A request as the table holds it: who raised it takes two columns.
+// A request as the table holds it: who raised it takes three columns.
 #[derive(sqlx::FromRow)]
 struct Row {
     id: RequestId,
     body: String,
     raised_by: RaisedBy,
     manager_task_id: Option<TaskId>,
+    standalone_id: Option<StandaloneId>,
     task_id: Option<TaskId>,
     item_id: Option<ItemId>,
     position: i64,
@@ -183,11 +192,15 @@ struct Row {
 
 impl From<Row> for Request {
     fn from(row: Row) -> Self {
-        let raised_by = match (row.raised_by, row.manager_task_id) {
-            (RaisedBy::User, _) => Raiser::User,
-            (RaisedBy::TaskManager, Some(task)) => Raiser::Manager(Scope::Task(task)),
-            // The table's CHECK rules out a task's manager without a task.
-            (RaisedBy::RootManager | RaisedBy::TaskManager, _) => Raiser::Manager(Scope::Root),
+        let raised_by = match (row.raised_by, row.manager_task_id, row.standalone_id) {
+            (RaisedBy::User, ..) => Raiser::User,
+            (RaisedBy::TaskManager, Some(task), _) => Raiser::Manager(Scope::Task(task)),
+            (RaisedBy::StandaloneChat, _, Some(chat)) => Raiser::Manager(Scope::Standalone(chat)),
+            // The table's CHECKs rule out a task's manager without a task, and a
+            // standalone chat without a chat.
+            (RaisedBy::RootManager | RaisedBy::TaskManager | RaisedBy::StandaloneChat, ..) => {
+                Raiser::Manager(Scope::Root)
+            }
         };
         Self {
             id: row.id,
@@ -205,6 +218,7 @@ struct NewRow<'a> {
     body: &'a str,
     raised_by: RaisedBy,
     manager_task_id: Option<TaskId>,
+    standalone_id: Option<StandaloneId>,
     task_id: Option<TaskId>,
     item_id: Option<ItemId>,
 }
@@ -214,7 +228,8 @@ struct NewRow<'a> {
 async fn require(conn: &mut SqliteConnection, id: RequestId) -> Result<Request> {
     let row: Option<Row> = sqlx::query_as(
         "SELECT * FROM ( \
-             SELECT id, body, raised_by, manager_task_id, task_id, item_id, created_at, \
+             SELECT id, body, raised_by, manager_task_id, standalone_id, task_id, item_id, \
+             created_at, \
              row_number() OVER (ORDER BY position, id) AS position FROM requests \
          ) WHERE id = ?",
     )
@@ -226,7 +241,8 @@ async fn require(conn: &mut SqliteConnection, id: RequestId) -> Result<Request> 
 
 async fn select_all(conn: &mut SqliteConnection) -> sqlx::Result<Vec<Row>> {
     sqlx::query_as(
-        "SELECT id, body, raised_by, manager_task_id, task_id, item_id, created_at, \
+        "SELECT id, body, raised_by, manager_task_id, standalone_id, task_id, item_id, \
+         created_at, \
          row_number() OVER (ORDER BY position, id) AS position FROM requests \
          ORDER BY position",
     )
@@ -242,12 +258,14 @@ async fn ids_in_order(conn: &mut SqliteConnection) -> sqlx::Result<Vec<RequestId
 
 async fn insert(conn: &mut SqliteConnection, row: &NewRow<'_>) -> sqlx::Result<RequestId> {
     sqlx::query_scalar(
-        "INSERT INTO requests (body, raised_by, manager_task_id, task_id, item_id, position) \
-         VALUES (?, ?, ?, ?, ?, 0) RETURNING id",
+        "INSERT INTO requests \
+         (body, raised_by, manager_task_id, standalone_id, task_id, item_id, position) \
+         VALUES (?, ?, ?, ?, ?, ?, 0) RETURNING id",
     )
     .bind(row.body)
     .bind(row.raised_by)
     .bind(row.manager_task_id)
+    .bind(row.standalone_id)
     .bind(row.task_id)
     .bind(row.item_id)
     .fetch_one(conn)
@@ -435,6 +453,7 @@ mod tests {
             ..by_user("x")
         };
         let unknown_manager = by_manager("x", Scope::Task(TaskId(99)));
+        let unknown_chat = by_manager("x", Scope::Standalone(StandaloneId(99)));
 
         let raise = |new| board.requests.raise(new);
         assert!(matches!(
@@ -453,7 +472,39 @@ mod tests {
             raise(unknown_manager).await,
             Err(Error::TaskNotFound(task)) if task == "99"
         ));
+        assert!(matches!(
+            raise(unknown_chat).await,
+            Err(Error::ChatNotFound(99))
+        ));
         assert!(board.bodies().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_standalone_chat_raises_requests_about_no_task_unless_it_names_one() {
+        let board = board().await;
+        let data = board.task("DATA-1").await;
+        let new = crate::standalone::NewStandalone {
+            dir: "/work/spool".to_owned(),
+            model: None,
+        };
+        let chats = crate::standalone::StandaloneService::new(board.requests.pool.clone());
+        let chat = Scope::Standalone(chats.create(new).await.unwrap().id);
+
+        let plain = board.raise(by_manager("which branch?", chat)).await;
+        let about = board
+            .raise(NewRequest {
+                task: Some("DATA-1".to_owned()),
+                ..by_manager("is DATA-1 still wanted?", chat)
+            })
+            .await;
+
+        assert_eq!(plain.raised_by, Raiser::Manager(chat));
+        assert_eq!(plain.task_id, None);
+        assert_eq!(about.task_id, Some(data));
+        let closed = board.requests.close(plain.id).await.unwrap();
+        assert_eq!(closed.raised_by, Raiser::Manager(chat));
+        let queue = board.requests.list().await.unwrap();
+        assert_eq!(queue[0].raised_by, Raiser::Manager(chat));
     }
 
     #[tokio::test]

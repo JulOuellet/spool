@@ -1,6 +1,7 @@
-// The desktop shell: one Electron window showing the frontend.
+// The desktop shell: one Electron window showing the frontend, and the system's folder
+// dialog, which a page cannot open by itself.
 
-const { app, BrowserWindow, net, protocol } = require('electron')
+const { app, BrowserWindow, dialog, ipcMain, net, protocol } = require('electron')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 
@@ -21,8 +22,20 @@ function serveDist(request) {
   return net.fetch(pathToFileURL(file).toString())
 }
 
+// Asked by the page through `preload.cjs`. The page learns one path, which the user chose.
+async function pickFolder(event, startAt) {
+  const window = BrowserWindow.fromWebContents(event.sender)
+  const { canceled, filePaths } = await dialog.showOpenDialog(window, {
+    title: 'Choose a folder',
+    defaultPath: typeof startAt === 'string' ? startAt : undefined,
+    properties: ['openDirectory', 'createDirectory'],
+  })
+  return canceled ? null : (filePaths[0] ?? null)
+}
+
 app.whenReady().then(() => {
   protocol.handle('spool', serveDist)
+  ipcMain.handle('pick-folder', pickFolder)
   const window = new BrowserWindow({
     title: 'spool',
     width: 1400,
@@ -30,6 +43,13 @@ app.whenReady().then(() => {
     autoHideMenuBar: true,
     backgroundColor: '#1f1e1c',
     icon: path.join(__dirname, 'icon.png'),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      // The page gets the bridge of the preload script and nothing of Node.
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
   })
   window.loadURL(dev ? DEV_URL : 'spool://app/')
 })

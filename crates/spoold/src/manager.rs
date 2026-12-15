@@ -1,5 +1,7 @@
 //! Managers: agents that spoold keeps running, which are Claude Code processes. There is
 //! one root manager and one manager per task, each started when it is first spoken to.
+//! A standalone chat is run the same way, though it manages nothing: it has a prompt of
+//! its own, a folder the user chose, and no dealings with the managers.
 //! What is said to an agent and heard from it is in the terms of `agent`; how that travels
 //! is the affair of the adapter there.
 
@@ -22,6 +24,7 @@ use spool_core::chat::{
 use spool_core::items::{ItemId, ItemService};
 use spool_core::requests::{Raiser, Request};
 use spool_core::settings::SettingsService;
+use spool_core::standalone::StandaloneService;
 use spool_core::tasks::{Task, TaskService};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
@@ -40,6 +43,8 @@ use subagents::{Change, Outcome, Subagents, described_item, items_ran};
 const PROMPT: &str = include_str!("manager_prompt.md");
 const ROOT_PROMPT: &str = include_str!("manager_prompt_root.md");
 const TASK_PROMPT: &str = include_str!("manager_prompt_task.md");
+// All a standalone chat is told: it gets none of the managers' instructions.
+const CHAT_PROMPT: &str = include_str!("chat_prompt.md");
 const NOTES: &str = include_str!("manager_notes.md");
 const COMMAND_BUFFER: usize = 16;
 // A tool can return a whole file or a long log; the chat keeps the beginning.
@@ -81,14 +86,21 @@ pub struct Folders {
     config: Arc<Config>,
     tasks: TaskService,
     settings: SettingsService,
+    chats: StandaloneService,
 }
 
 impl Folders {
-    pub fn new(config: Config, tasks: TaskService, settings: SettingsService) -> Self {
+    pub fn new(
+        config: Config,
+        tasks: TaskService,
+        settings: SettingsService,
+        chats: StandaloneService,
+    ) -> Self {
         Self {
             config: Arc::new(config),
             tasks,
             settings,
+            chats,
         }
     }
 
@@ -115,6 +127,8 @@ impl Folders {
                 let task = self.tasks.find(&id.0.to_string()).await?;
                 self.of_task(&task).await
             }
+            // A closed chat has no folder to run in: it runs nothing.
+            Scope::Standalone(id) => Ok(self.chats.find_open(id).await?.dir.into()),
         }
     }
 
@@ -197,9 +211,13 @@ impl Managers {
 
     /// Tells the manager who raised `request` that the user handled it, with the user's
     /// reply if there is one. The manager's Claude Code is started for that if need be.
-    /// Nobody is told about a request of the user's own.
+    /// A standalone chat is told the same way, and reopened if it was closed: the user
+    /// has just answered it. Nobody is told about a request of the user's own.
     pub async fn handled(&self, request: &Request, reply: Option<&str>) -> spool_core::Result<()> {
         if let Raiser::Manager(scope) = request.raised_by {
+            if let Scope::Standalone(id) = scope {
+                self.folders.chats.set_closed(id, false).await?;
+            }
             let manager = self.get(scope).await?;
             // Refused only when there is nothing to say.
             let _ = manager
@@ -221,6 +239,7 @@ impl Managers {
                 let state = lock(&manager.state);
                 ManagerStatus {
                     task_id: scope.task_id().map(|id| id.0),
+                    chat_id: scope.standalone_id().map(|id| id.0),
                     busy: state.busy || state.subagents.any_running(),
                     asking: state.approval.is_some(),
                     items: state
@@ -235,6 +254,7 @@ impl Managers {
             .collect();
         statuses.extend(unread.into_iter().map(|(scope, unread)| ManagerStatus {
             task_id: scope.task_id().map(|id| id.0),
+            chat_id: scope.standalone_id().map(|id| id.0),
             busy: false,
             asking: false,
             items: Vec::new(),
@@ -738,6 +758,8 @@ impl Worker {
                 Ok(task) => format!("the manager of {}", task_name(&task)),
                 Err(_) => format!("the manager of task #{}", id.0),
             },
+            // Never heard by a manager: a standalone chat tells them nothing.
+            Scope::Standalone(_) => "a chat of the user's".into(),
         }
     }
 
@@ -1446,6 +1468,11 @@ impl Worker {
                 let dir = self.folders.of_task(&task).await.map_err(unreadable)?;
                 (self.folders.prepare(dir)?, task_prompt(&task))
             }
+            Scope::Standalone(_) => {
+                let unreadable = |err| format!("Could not read the chat: {err}");
+                let dir = self.folders.of(self.scope).await.map_err(unreadable)?;
+                (self.folders.prepare(dir)?, CHAT_PROMPT.to_owned())
+            }
         };
 
         let config = &self.folders.config;
@@ -1454,12 +1481,14 @@ impl Worker {
             dir: &dir,
             env: vec![
                 ("SPOOL_ADDR", (&config.spool_addr).into()),
-                // Lets `spool` tell the root manager from the others.
+                // Lets `spool` tell who runs it: the root manager, a task's manager or a
+                // standalone chat.
                 (
                     "SPOOL_MANAGER",
                     match self.scope {
                         Scope::Root => "root".into(),
                         Scope::Task(id) => id.0.to_string().into(),
+                        Scope::Standalone(id) => format!("chat:{}", id.0).into(),
                     },
                 ),
                 ("PATH", path_with_spool()),
@@ -1676,6 +1705,7 @@ mod tests {
     use spool_core::items::NewItem;
     use spool_core::requests::{NewRequest, Place, RequestService};
     use spool_core::settings::Settings;
+    use spool_core::standalone::{NewStandalone, StandaloneChat};
     use spool_core::tasks::NewTask;
     use spool_core::usage::UsageService;
 
@@ -1690,6 +1720,7 @@ mod tests {
         settings: SettingsService,
         limits: UsageService,
         requests: RequestService,
+        chats: StandaloneService,
     }
 
     impl Rig {
@@ -1716,6 +1747,14 @@ mod tests {
             let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 9).unwrap();
             self.tasks.create(new, today).await.unwrap()
         }
+
+        async fn chat(&self, dir: &Path, model: Option<&str>) -> StandaloneChat {
+            let new = NewStandalone {
+                dir: dir.to_string_lossy().into_owned(),
+                model: model.map(str::to_owned),
+            };
+            self.chats.create(new).await.unwrap()
+        }
     }
 
     fn new_folder() -> PathBuf {
@@ -1734,7 +1773,8 @@ mod tests {
         };
         let tasks = TaskService::new(pool.clone());
         let settings = SettingsService::new(pool.clone());
-        let folders = Folders::new(config, tasks.clone(), settings.clone());
+        let chats = StandaloneService::new(pool.clone());
+        let folders = Folders::new(config, tasks.clone(), settings.clone(), chats.clone());
         let limits = UsageService::new(pool.clone());
         let usage = PlanUsage::new(limits.clone(), Events::new());
         let requests = RequestService::new(pool.clone());
@@ -1748,6 +1788,7 @@ mod tests {
             settings,
             limits,
             requests,
+            chats,
         }
     }
 
@@ -3028,6 +3069,139 @@ mod tests {
 
         manager.say("hello".into()).await.unwrap();
         let view = eventually(&manager, |view| view.error.is_some()).await;
+
+        assert!(view.error.unwrap().contains("does not exist"));
+    }
+
+    const CHAT_TOLD: &str =
+        "You work inside spool, a workflow manager, as a standalone chat: the user opened you in";
+
+    #[tokio::test]
+    async fn a_standalone_chat_runs_in_its_folder_as_itself_on_the_model_chosen_for_it() {
+        let rig = managers_running(FAKE_CLAUDE).await;
+        let folder = new_folder();
+        let chat = rig.chat(&folder, Some("quick")).await;
+        let root = rig.managers.get(Scope::Root).await.unwrap();
+        let standalone = rig.managers.get(Scope::Standalone(chat.id)).await.unwrap();
+        assert_eq!(standalone.view().await.unwrap().model, None);
+
+        standalone.say("who are you?".into()).await.unwrap();
+        let view = eventually(&standalone, |view| !view.busy && view.messages.len() == 2).await;
+
+        let dir = folder.to_string_lossy();
+        assert_eq!(
+            view.messages[1].body,
+            format!("chat:{} in {dir}: {CHAT_TOLD}", chat.id.0)
+        );
+        assert_eq!(view.dir, dir);
+        assert_eq!(view.model.as_deref(), Some("claude-quick-test"));
+
+        // It is the user's own: the root manager hears nothing of its turns.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(root.view().await.unwrap().messages.is_empty());
+        root.say("who are you?".into()).await.unwrap();
+        let view = eventually(&root, |view| !view.busy && view.messages.len() == 2).await;
+        let reply = &view.messages[1].body;
+        assert!(reply.starts_with("root in "), "{reply}");
+        assert!(!reply.contains("standalone"), "{reply}");
+    }
+
+    #[tokio::test]
+    async fn a_standalone_chat_is_listed_with_its_markers_until_it_is_closed() {
+        let rig = managers_running(FAKE_CLAUDE).await;
+        let chat = rig.chat(&new_folder(), None).await;
+        let scope = Scope::Standalone(chat.id);
+        let standalone = rig.managers.get(scope).await.unwrap();
+
+        standalone.say("hello".into()).await.unwrap();
+        eventually(&standalone, |view| !view.busy && view.messages.len() == 3).await;
+        let statuses = rig.managers.statuses().await.unwrap();
+        assert_eq!(statuses.len(), 1);
+        assert_eq!(statuses[0].task_id, None);
+        assert_eq!(statuses[0].chat_id, Some(chat.id.0));
+        assert_eq!(statuses[0].unread, Some(ApiUnread::Finished));
+
+        rig.chats.set_closed(chat.id, true).await.unwrap();
+        rig.managers.stop(scope).await;
+        assert!(rig.managers.statuses().await.unwrap().is_empty());
+        let closed = standalone.view().await;
+        assert!(
+            matches!(closed, Err(spool_core::Error::ChatClosed(_))),
+            "{closed:?}"
+        );
+
+        // Reopened, it has its conversation back, and its mark.
+        rig.chats.set_closed(chat.id, false).await.unwrap();
+        let reopened = rig.managers.get(scope).await.unwrap();
+        assert_eq!(reopened.view().await.unwrap().messages.len(), 3);
+        assert_eq!(
+            unread(&rig.managers, scope).await,
+            Some(ApiUnread::Finished)
+        );
+        reopened.say("where are you?".into()).await.unwrap();
+        let view = eventually(&reopened, |view| !view.busy && view.messages.len() == 5).await;
+        assert!(view.messages[4].body.ends_with(&chat.dir), "{view:?}");
+    }
+
+    #[tokio::test]
+    async fn a_standalone_chat_is_answered_through_the_queue_and_reopened_for_it() {
+        let rig = managers_running(FAKE_CLAUDE).await;
+        let chat = rig.chat(&new_folder(), None).await;
+        let scope = Scope::Standalone(chat.id);
+        rig.chats.set_closed(chat.id, true).await.unwrap();
+
+        rig.handle("which branch?", Raiser::Manager(scope), Some("main"))
+            .await;
+
+        assert_eq!(rig.chats.find(chat.id).await.unwrap().closed_at, None);
+        let standalone = rig.managers.get(scope).await.unwrap();
+        let view = eventually(&standalone, |view| !view.busy && view.messages.len() == 3).await;
+        assert_eq!(view.messages[0].role, ApiRole::Queue);
+        assert_eq!(
+            view.messages[0].body,
+            r#"Queue item "which branch?" handled by the user with note: main"#
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let root = rig.managers.get(Scope::Root).await.unwrap();
+        assert!(root.view().await.unwrap().messages.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_deleted_standalone_chat_leaves_nothing() {
+        let rig = managers_running(FAKE_CLAUDE).await;
+        let chat = rig.chat(&new_folder(), Some("quick")).await;
+        let scope = Scope::Standalone(chat.id);
+        let standalone = rig.managers.get(scope).await.unwrap();
+        standalone.say("hello".into()).await.unwrap();
+        eventually(&standalone, |view| !view.busy && view.messages.len() == 3).await;
+
+        rig.chats.delete(chat.id).await.unwrap();
+        rig.managers.stop(scope).await;
+
+        assert!(rig.managers.statuses().await.unwrap().is_empty());
+        let gone = rig.managers.get(scope).await.unwrap().view().await;
+        assert!(
+            matches!(gone, Err(spool_core::Error::ChatNotFound(_))),
+            "{gone:?}"
+        );
+        let chat_service = &rig.managers.chat;
+        assert!(chat_service.current_session(scope).await.unwrap().is_none());
+        assert_eq!(
+            chat_service.model(scope).await.unwrap(),
+            ManagerModel::default()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_standalone_chat_whose_folder_is_gone_says_so() {
+        let rig = managers_running(FAKE_CLAUDE).await;
+        let chat = rig
+            .chat(Path::new("/spool-test/no/such/folder"), None)
+            .await;
+        let standalone = rig.managers.get(Scope::Standalone(chat.id)).await.unwrap();
+
+        standalone.say("hello".into()).await.unwrap();
+        let view = eventually(&standalone, |view| view.error.is_some()).await;
 
         assert!(view.error.unwrap().contains("does not exist"));
     }

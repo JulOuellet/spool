@@ -21,6 +21,34 @@ export type Raiser =
   | { kind: 'user' }
   | { kind: 'root_manager' }
   | { kind: 'task_manager'; task_id: number }
+  | { kind: 'standalone_chat'; chat_id: number }
+
+// Whose chat is meant: null for the main manager, a task's id for its manager, or
+// `chat:<id>` for a standalone chat, which belongs to no task.
+export type Scope = number | null | `chat:${number}`
+
+export const standaloneScope = (id: number): Scope => `chat:${id}`
+
+// The id of the standalone chat a scope names, if it names one.
+export function standaloneId(scope: Scope): number | null {
+  return typeof scope === 'string' ? Number(scope.slice('chat:'.length)) : null
+}
+
+// A scope as spoold names it in events and statuses: at most one of the two ids is set.
+export function scopeOf(taskId: number | null, chatId?: number | null): Scope {
+  return chatId == null ? taskId : standaloneScope(chatId)
+}
+
+// A chat that belongs to no task: Claude Code in a folder the user chose.
+export interface StandaloneView {
+  id: number
+  name: string
+  // The folder its Claude Code runs in.
+  dir: string
+  created_at: string
+  // Set while the chat is closed: kept, but shown in no list of chats and running nothing.
+  closed_at: string | null
+}
 
 // One entry of the queue: something that is needed from the user.
 export interface RequestView {
@@ -227,8 +255,10 @@ export interface CommandsView {
 }
 
 export interface ManagerStatus {
-  // The task whose manager it is; null for the root manager.
+  // The task whose manager it is; null for the root manager and for a standalone chat.
   task_id: number | null
+  // The standalone chat it is; null for a manager.
+  chat_id: number | null
   // Whether it is working on a reply or has a subagent running.
   busy: boolean
   // Whether it is waiting for the user to approve something.
@@ -259,16 +289,18 @@ export interface NewTask {
 }
 
 // Where the WebSocket of a chat's terminal is, for a terminal of that many columns and rows.
-export function terminalUrl(task: number | null, cols: number, rows: number): string {
-  const url = new URL(BASE_URL.replace(/^http/, 'ws') + '/terminal')
-  if (task !== null) url.searchParams.set('task', String(task))
+export function terminalUrl(scope: Scope, cols: number, rows: number): string {
+  const url = new URL(BASE_URL.replace(/^http/, 'ws') + scoped('/terminal', scope))
   url.searchParams.set('cols', String(cols))
   url.searchParams.set('rows', String(rows))
   return url.toString()
 }
 
-function scoped(path: string, task: number | null): string {
-  return task === null ? path : `${path}?task=${task}`
+// The path with the query that names the chat: none for the main manager.
+function scoped(path: string, scope: Scope): string {
+  const chat = standaloneId(scope)
+  if (chat !== null) return `${path}?chat=${chat}`
+  return scope === null ? path : `${path}?task=${scope}`
 }
 
 export const api = {
@@ -305,37 +337,46 @@ export const api = {
     request<RequestView>('PUT', `/queue/${id}/position`, { position }),
   setDueDate: (taskId: number, due_date: string | null) =>
     request<TaskView>('PUT', `/tasks/${taskId}/due-date`, { due_date }),
-  // In the chat calls, `task` is the id of the task whose manager is meant, or null for
-  // the root manager.
-  chat: (task: number | null) => request<ChatView>('GET', scoped('/chat', task)),
+  // The chat calls say whose chat is meant with a `Scope`.
+  chat: (scope: Scope) => request<ChatView>('GET', scoped('/chat', scope)),
   chatStatus: () => request<ManagerStatus[]>('GET', '/chat/status'),
   // `images` are image files in base64.
-  say: (body: string, images: string[], task: number | null) =>
-    request<void>('POST', scoped('/chat/messages', task), { body, images }),
-  answerApproval: (allow: boolean, task: number | null) =>
-    request<void>('POST', scoped('/chat/approval', task), { allow }),
-  stop: (task: number | null) => request<void>('POST', scoped('/chat/stop', task)),
+  say: (body: string, images: string[], scope: Scope) =>
+    request<void>('POST', scoped('/chat/messages', scope), { body, images }),
+  answerApproval: (allow: boolean, scope: Scope) =>
+    request<void>('POST', scoped('/chat/approval', scope), { allow }),
+  stop: (scope: Scope) => request<void>('POST', scoped('/chat/stop', scope)),
   // Says that the user has the chat in front of them, so nothing in it is unread.
-  seen: (task: number | null) => request<void>('POST', scoped('/chat/seen', task)),
-  newConversation: (task: number | null) =>
-    request<void>('POST', scoped('/chat/conversations', task)),
-  // Starts the manager's Claude Code when it is not running, to ask it.
-  commands: (task: number | null) => request<CommandsView>('GET', scoped('/chat/commands', task)),
-  setModel: (model: string, task: number | null) =>
-    request<void>('POST', scoped('/chat/model', task), { model }),
+  seen: (scope: Scope) => request<void>('POST', scoped('/chat/seen', scope)),
+  newConversation: (scope: Scope) => request<void>('POST', scoped('/chat/conversations', scope)),
+  // Starts the chat's Claude Code when it is not running, to ask it.
+  commands: (scope: Scope) => request<CommandsView>('GET', scoped('/chat/commands', scope)),
+  setModel: (model: string, scope: Scope) =>
+    request<void>('POST', scoped('/chat/model', scope), { model }),
   // Without a level, Claude Code goes back to the one it picks for the model.
-  setEffort: (effort: string | null, task: number | null) =>
-    request<void>('POST', scoped('/chat/effort', task), { effort }),
+  setEffort: (effort: string | null, scope: Scope) =>
+    request<void>('POST', scoped('/chat/effort', scope), { effort }),
+  // The standalone chats, closed ones included.
+  chats: () => request<StandaloneView[]>('GET', '/chats'),
+  // `model` is the `value` of one of Claude Code's models, or null to let it decide.
+  createChat: (dir: string, model: string | null) =>
+    request<StandaloneView>('POST', '/chats', { dir, model }),
+  renameChat: (id: number, name: string) =>
+    request<StandaloneView>('PATCH', `/chats/${id}`, { name }),
+  // Closing stops the chat's Claude Code and its terminal, and keeps its conversation.
+  setChatClosed: (id: number, closed: boolean) =>
+    request<StandaloneView>('PUT', `/chats/${id}/closed`, { closed }),
+  deleteChat: (id: number) => request<void>('DELETE', `/chats/${id}`),
   // spoold has Claude Code read it again when what it has is over a minute old.
   usage: () => request<UsageView>('GET', '/usage'),
 }
 
 export interface StreamHandlers {
   onBoard: () => void
-  // `taskId` says whose conversation it is: a task's manager, or the root manager for null.
-  onChat: (taskId: number | null) => void
-  // The next piece of the reply a manager is writing.
-  onDelta: (taskId: number | null, text: string) => void
+  // Whose conversation changed.
+  onChat: (scope: Scope) => void
+  // The next piece of the reply being written in a chat.
+  onDelta: (scope: Scope, text: string) => void
   onUsage: () => void
   onDown: () => void
 }
@@ -351,10 +392,13 @@ export function subscribe(handlers: StreamHandlers): () => void {
   })
   source.addEventListener('usage_changed', handlers.onUsage)
   source.addEventListener('board_changed', handlers.onBoard)
-  source.addEventListener('chat_changed', (event) => handlers.onChat(JSON.parse(event.data).task_id))
+  source.addEventListener('chat_changed', (event) => {
+    const { task_id, chat_id } = JSON.parse(event.data)
+    handlers.onChat(scopeOf(task_id, chat_id))
+  })
   source.addEventListener('chat_delta', (event) => {
-    const { task_id, text } = JSON.parse(event.data)
-    handlers.onDelta(task_id, text)
+    const { task_id, chat_id, text } = JSON.parse(event.data)
+    handlers.onDelta(scopeOf(task_id, chat_id), text)
   })
   source.addEventListener('error', handlers.onDown)
   return () => source.close()

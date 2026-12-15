@@ -14,6 +14,7 @@ converts between core types and these.
 | `requests` | `RequestView`, `CreateRequest`, `HandleRequest`, `MoveRequest`, `Raiser` |
 | `tasks` | `TaskView`, `CreateTask`, `EditTask`, `SetStatus`, `SetDueDate`, `SetDir`, `ListTasks` |
 | `chat` | `ChatView` and its parts (messages, tool calls, approvals, subagents, context), `SendMessage`, `AnswerApproval`, commands and models, `SetModel`, `SetEffort`, `ManagerStatus`, and the `ChatChanged` and `ChatDelta` event payloads |
+| `standalone` | `StandaloneView`, `CreateStandalone`, `RenameStandalone`, `SetClosed` |
 | `terminal` | `OpenTerminal` (query of the WebSocket route) and `ClientMessage` (what a client sends over it) |
 | `settings` | `Settings` |
 | `usage` | `UsageView`, `LimitView` |

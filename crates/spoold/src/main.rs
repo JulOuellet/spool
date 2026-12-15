@@ -19,6 +19,7 @@ use spool_core::db;
 use spool_core::items::ItemService;
 use spool_core::requests::RequestService;
 use spool_core::settings::SettingsService;
+use spool_core::standalone::StandaloneService;
 use spool_core::tasks::TaskService;
 use spool_core::usage::UsageService;
 use terminal::Terminals;
@@ -53,7 +54,13 @@ async fn main() -> anyhow::Result<()> {
     };
     let tasks = TaskService::new(pool.clone());
     let settings = SettingsService::new(pool.clone());
-    let folders = Folders::new(manager_config, tasks.clone(), settings.clone());
+    let chats = StandaloneService::new(pool.clone());
+    let folders = Folders::new(
+        manager_config,
+        tasks.clone(),
+        settings.clone(),
+        chats.clone(),
+    );
     let chat = ChatService::new(pool.clone());
     let usage = PlanUsage::new(UsageService::new(pool.clone()), events.clone());
     let items = ItemService::new(pool.clone());
@@ -69,6 +76,7 @@ async fn main() -> anyhow::Result<()> {
         requests: RequestService::new(pool.clone()),
         tasks,
         settings,
+        chats,
         chat,
         events: events.clone(),
         managers,

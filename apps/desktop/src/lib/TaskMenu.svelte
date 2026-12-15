@@ -15,6 +15,7 @@
 } from './board.svelte'
   import { selectChat } from './chat.svelte'
   import ConfirmButton from './ConfirmButton.svelte'
+  import FolderField from './FolderField.svelte'
   import { focus } from './focus'
   import type { TaskEdit } from './api'
 
@@ -90,12 +91,11 @@
         </label>
         <label class="wide">
           Folder
-        <input
+        <FolderField
           bind:value={details.dir}
           placeholder={board.settings.default_task_dir
             ? `Folder: the default, ${board.settings.default_task_dir}`
             : 'Folder, as a full path'}
-          aria-label="Folder"
           title="Where the task's manager runs. Changing it clears the task's chat."
         />
         </label>

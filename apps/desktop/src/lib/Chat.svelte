@@ -1,19 +1,23 @@
 <script lang="ts">
   import { tick } from 'svelte'
-  import { board, numeric, shortDir, type Task } from './board.svelte'
+  import { board, numeric, shortDir } from './board.svelte'
   import {
     answer,
     chat,
     newConversation,
+    renameChat,
     say,
     selectChat,
     setChatWidth,
-    statusOf,
+    shownStandalone,
     stop,
     type ChatSize,
   } from './chat.svelte'
+  import ChatBar from './ChatBar.svelte'
+  import ChatIcon from './ChatIcon.svelte'
   import { Follow } from './follow.svelte'
   import { draft, imagesOf, setImages, setText, textOf } from './drafts.svelte'
+  import { focus as focused } from './focus'
   import { forget, recall, recalled } from './history.svelte'
   import {
     IMAGE_TYPES,
@@ -38,7 +42,25 @@
     ['focus', 'Focus', 'The whole window'],
   ]
 
-  const task = $derived(board.tasks.find((task) => numeric(task.id) === chat.task))
+  const task = $derived(board.tasks.find((task) => numeric(task.id) === chat.scope))
+  // Set when the shown chat is a standalone one, which is Claude Code and no manager.
+  const standalone = $derived(shownStandalone())
+  const addressee = $derived(standalone ? 'Claude' : 'the manager')
+  let renaming = $state(false)
+
+  function rename(name: string) {
+    renaming = false
+    if (standalone && name.trim() && name.trim() !== standalone.name) {
+      renameChat(standalone.id, name)
+    }
+  }
+
+  // Enter keeps the new name and Escape the old one; both leave the field.
+  function onrenamekey(event: KeyboardEvent) {
+    const field = event.currentTarget as HTMLInputElement
+    if (event.key === 'Escape') field.value = standalone?.name ?? ''
+    if (event.key === 'Escape' || event.key === 'Enter') field.blur()
+  }
   const focus = $derived(chat.size === 'focus')
   // Where a task manager's folder comes from, when it is not the task's own.
   const dirOrigin = $derived(
@@ -122,10 +144,11 @@
   })
 
   // A chat that comes into view is ready to be typed in, after the draft left in it.
-  let shown = chat.task
+  let shown = chat.scope
   $effect(() => {
-    if (chat.task === shown) return
-    shown = chat.task
+    if (chat.scope === shown) return
+    shown = chat.scope
+    renaming = false
     follow.toEnd()
     forget()
     refusal = ''
@@ -144,18 +167,18 @@
 
   async function attach(files: File[]) {
     // Reading a file takes a moment, in which the user may switch to another chat.
-    const task = chat.task
+    const scope = chat.scope
     refusal = ''
     for (const file of files) {
       if (!IMAGE_TYPES.includes(file.type)) {
         refusal = 'Only PNG, JPEG, GIF and WebP images can be attached.'
       } else if (file.size > MAX_IMAGE_BYTES) {
         refusal = 'An image may be at most 5 MB.'
-      } else if (imagesOf(task).length >= MAX_IMAGES) {
+      } else if (imagesOf(scope).length >= MAX_IMAGES) {
         refusal = `A message may carry at most ${MAX_IMAGES} images.`
       } else {
         const url = await dataUrl(file)
-        setImages(task, [...imagesOf(task), url])
+        setImages(scope, [...imagesOf(scope), url])
       }
     }
   }
@@ -231,7 +254,7 @@
     const body = draft.text.trim()
     const images = attached
     if ((!body && images.length === 0) || chat.busy) return
-    const task = chat.task
+    const scope = chat.scope
     draft.text = ''
     draft.images = []
     refusal = ''
@@ -242,9 +265,9 @@
       images.map((url) => url.slice(url.indexOf(',') + 1)),
     )
     // What spoold did not take goes back to its chat, unless that one has a new draft.
-    if (!sent && textOf(task) === '' && imagesOf(task).length === 0) {
-      setText(task, body)
-      setImages(task, images)
+    if (!sent && textOf(scope) === '' && imagesOf(scope).length === 0) {
+      setText(scope, body)
+      setImages(scope, images)
     }
   }
 
@@ -264,41 +287,9 @@
   }
 </script>
 
-<!-- One entry of the chat switcher: the root manager when `task` is absent. -->
-{#snippet entry(task?: Task)}
-  {@const id = task ? numeric(task.id) : null}
-  {@const status = statusOf(id)}
-  <button
-    class="entry"
-    aria-pressed={chat.task === id}
-    style:--task={task ? `var(--task-${task.color})` : 'var(--text)'}
-    onclick={() => selectChat(id)}
-    title={task?.title ?? 'The manager of the whole board'}
-  >
-    <span class="key">{task?.key ?? 'Manager'}</span>
-    {#if focus && task}<span class="title">{task.title}</span>{/if}
-    {#if status?.asking}
-      <span class="dot asking" title="Waiting for your answer"></span>
-    {:else if status?.busy}
-      <span class="dot" title="Working"></span>
-    {:else if status?.unread === 'failed'}
-      <span class="dot failed" title="Ran into an error since you last read it"></span>
-    {:else if status?.unread}
-      <span class="dot unread" title="Finished since you last read it"></span>
-    {/if}
-  </button>
-{/snippet}
-
-{#snippet switcher()}
-  {@render entry()}
-  {#each board.tasks as task (task.id)}
-    {@render entry(task)}
-  {/each}
-{/snippet}
-
 <aside class="chat {chat.size}" style:flex-basis={focus ? undefined : `${chat.width}px`}>
   {#if focus}
-    <nav class="list">{@render switcher()}</nav>
+    <ChatBar wide />
   {:else}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="resize" onpointerdown={startResize} title="Drag to resize"></div>
@@ -308,11 +299,39 @@
   <section {ondragover} {ondragleave} {ondrop}>
     <header>
       <div class="who">
-        <span class="name" title={task?.title}>
-          {task ? `${task.key} · ${task.title}` : 'Manager'}
-        </span>
+        {#if standalone && renaming}
+          <input
+            class="rename"
+            value={standalone.name}
+            onblur={(event) => rename(event.currentTarget.value)}
+            onkeydown={onrenamekey}
+            aria-label="The name of this chat"
+            use:focused
+          />
+        {:else if standalone}
+          <button
+            class="name"
+            onclick={() => (renaming = true)}
+            title="A chat of its own, outside the tasks. Click to rename it."
+          >
+            <ChatIcon kind="standalone" />
+            {#if focus}<span class="kind">Chat</span>{/if}
+            <span class="text">{standalone.name}</span>
+          </button>
+        {:else if task}
+          <span class="name" title="The manager of the task {task.key}: {task.title}" style:--task="var(--task-{task.color})">
+            <ChatIcon kind="task" />
+            {#if focus}<span class="kind">Task manager</span>{/if}
+            <span class="text">{task.key} · {task.title}</span>
+          </span>
+        {:else}
+          <span class="name" title="The main manager, which looks after the whole board">
+            <ChatIcon kind="main" />
+            <span class="text">{focus ? 'Main manager' : 'Manager'}</span>
+          </span>
+        {/if}
         {#if chat.dir}
-          <span class="dir" title="The folder this manager runs in: {chat.dir}">
+          <span class="dir" title="The folder this chat runs in: {chat.dir}">
             {shortDir(chat.dir)}{dirOrigin && ` (${dirOrigin})`}
           </span>
         {/if}
@@ -355,12 +374,12 @@
     </header>
 
     {#if !focus}
-      <nav class="pills">{@render switcher()}</nav>
+      <ChatBar />
     {/if}
 
     {#if chat.mode === 'terminal'}
-      {#key chat.task}
-        <Terminal task={chat.task} />
+      {#key chat.scope}
+        <Terminal scope={chat.scope} />
       {/key}
     {:else}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
@@ -419,7 +438,10 @@
       {:else}
         {#if !chat.busy}
           <p class="empty">
-            {#if task}
+            {#if standalone}
+              A chat of its own, outside the tasks: Claude Code in {shortDir(standalone.dir)}.
+              It can read the board, and reach you through the queue.
+            {:else if task}
               This is the manager of {task.key}. It works in the task's folder, hands each item
               to a subagent and keeps the board current.
             {:else}
@@ -436,7 +458,7 @@
 
       {#if chat.approval}
         <div class="approval">
-          <div class="question">The manager asks to do this</div>
+          <div class="question">{standalone ? 'Claude' : 'The manager'} asks to do this</div>
           <ToolCall tool={chat.approval.tool} summary={chat.approval.summary} open />
           <div class="buttons">
             <button class="primary" onclick={() => answer(true)}>Allow</button>
@@ -499,9 +521,9 @@
           placeholder={dropping
             ? 'Drop the images here'
             : chat.busy
-              ? 'The manager is working…'
-              : 'Message the manager…'}
-          aria-label="Message the manager"
+              ? (standalone ? 'Claude' : 'The manager') + ' is working…'
+              : `Message ${addressee}…`}
+          aria-label="Message {addressee}"
         ></textarea>
         <div class="bar">
           <button
@@ -631,87 +653,6 @@
     box-sizing: border-box;
   }
 
-  .list {
-    flex: 0 0 260px;
-    display: flex;
-    flex-direction: column;
-    gap: 0.25rem;
-    padding: 0.8rem;
-    overflow-y: auto;
-    border-right: 1px solid var(--border);
-  }
-
-  .pills {
-    display: flex;
-    gap: 0.35rem;
-    padding: 0.6rem 1rem;
-    overflow-x: auto;
-    border-bottom: 1px solid var(--border);
-  }
-
-  .entry {
-    flex-shrink: 0;
-    display: flex;
-    align-items: center;
-    gap: 0.45rem;
-    padding: 0.15rem 0.6rem;
-    font-size: 12px;
-    color: var(--muted);
-    background: transparent;
-    border-radius: 999px;
-  }
-
-  .list .entry {
-    padding: 0.45rem 0.7rem;
-    font-size: 13px;
-    text-align: left;
-    border-color: transparent;
-    border-radius: 8px;
-  }
-
-  .entry .key {
-    font-weight: 600;
-    color: var(--task);
-  }
-
-  .entry .title {
-    flex: 1;
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-  }
-
-  .entry[aria-pressed='true'] {
-    color: var(--text);
-    background: var(--raised);
-    border-color: var(--border);
-  }
-
-  .dot {
-    flex-shrink: 0;
-    width: 7px;
-    height: 7px;
-    margin-left: auto;
-    border-radius: 50%;
-    background: var(--task);
-    animation: pulse 1.4s ease-in-out infinite;
-  }
-
-  .dot.asking {
-    background: var(--warning);
-    animation: none;
-  }
-
-  .dot.unread {
-    background: var(--accent);
-    animation: none;
-  }
-
-  .dot.failed {
-    background: var(--danger);
-    animation: none;
-  }
-
   .sizes {
     display: flex;
   }
@@ -757,11 +698,53 @@
     overflow-wrap: anywhere;
   }
 
+  /* The mark of the kind of chat, as in the list of chats, then its name. */
   .name {
-    overflow: hidden;
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    min-width: 0;
     font-weight: 600;
+  }
+
+  .name .text {
+    overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
+  }
+
+  /* The kind in words, where there is room for it. */
+  .kind {
+    flex-shrink: 0;
+    font-size: 10.5px;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+  }
+
+  /* A standalone chat's name is a button that turns into a field. */
+  header button.name {
+    align-self: flex-start;
+    max-width: 100%;
+    padding: 0;
+    font-size: inherit;
+    background: none;
+    border: none;
+  }
+
+  header button.name:hover .text {
+    text-decoration: underline dotted var(--muted);
+  }
+
+  .rename {
+    padding: 0.05rem 0.4rem;
+    font: inherit;
+    font-weight: 600;
+    color: inherit;
+    background: var(--bg);
+    border: 1px solid var(--accent);
+    border-radius: 6px;
+    outline: none;
   }
 
   header button {

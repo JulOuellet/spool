@@ -22,7 +22,7 @@
     ui,
     type View,
   } from './board.svelte'
-  import { chat } from './chat.svelte'
+  import { chat, showStandalone } from './chat.svelte'
   import { today } from './dates'
   import ItemMenu from './ItemMenu.svelte'
   import ItemNode from './ItemNode.svelte'
@@ -131,11 +131,13 @@
   $effect(() => {
     if (chatLayout === seenChatLayout) return
     seenChatLayout = chatLayout
-    const task = untrack(() => chat.task)
+    const scope = untrack(() => chat.scope)
     // The canvas needs a moment to measure itself after the board changed width, and
     // dragging the chat's edge changes it many times: only the last one counts.
     clearTimeout(reframing)
-    reframing = setTimeout(() => (task === null ? showOverview() : focusTask(`t${task}`)), RESIZE_SETTLE_MS)
+    // A standalone chat belongs to no task: the board stays where it is.
+    if (typeof scope === 'string') return
+    reframing = setTimeout(() => (scope === null ? showOverview() : focusTask(`t${scope}`)), RESIZE_SETTLE_MS)
   })
 
   onMount(connect)
@@ -316,9 +318,10 @@
 
   <QueueDock
     bind:element={dock}
-    onselect={({ itemId, taskId }) => {
+    onselect={({ itemId, taskId, raisedBy }) => {
       if (itemId) focusItem(itemId)
       else if (taskId) focusTask(taskId)
+      else if (raisedBy.kind === 'standalone_chat') showStandalone(raisedBy.chat_id)
     }}
   />
 </div>

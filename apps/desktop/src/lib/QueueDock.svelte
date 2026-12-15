@@ -1,6 +1,7 @@
 <script lang="ts">
   import { flip } from 'svelte/animate'
   import { fade } from 'svelte/transition'
+  import { chat } from './chat.svelte'
   import { focus } from './focus'
   import {
     ask,
@@ -45,14 +46,20 @@
 
   // Who raised a request, as its card says it; nothing for the user's own.
   function origin(request: Request): string {
-    if (request.raisedBy.kind === 'user') return ''
+    const { raisedBy } = request
+    if (raisedBy.kind === 'user') return ''
+    if (raisedBy.kind === 'standalone_chat') {
+      const standalone = chat.chats.find((standalone) => standalone.id === raisedBy.chat_id)
+      return `Chat · ${standalone?.name ?? raisedBy.chat_id}`
+    }
     return raiserTask(request)?.key ?? 'Manager'
   }
 
-  // A card takes the colour of the task whose manager raised it, else of the task it is about.
+  // A card takes the colour of the task whose manager raised it, else of the task it is
+  // about. Without a task, the main manager's has the accent and a standalone chat's none.
   function color(request: Request): string {
     const task = raiserTask(request)?.id ?? request.taskId
-    return task || request.raisedBy.kind === 'user' ? taskColor(task) : 'var(--accent)'
+    return task || request.raisedBy.kind !== 'root_manager' ? taskColor(task) : 'var(--accent)'
   }
 
   function onpointerdown(event: PointerEvent, id: string) {
@@ -129,7 +136,7 @@
             <input
               bind:value={replies[request.id]}
               placeholder="Reply…"
-              aria-label="Reply to the manager who asked"
+              aria-label="Reply to whoever asked"
               title="Your answer, sent with Handled. Enter sends it."
             />
           {/if}

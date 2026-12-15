@@ -1,26 +1,25 @@
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use spool_api::chat::{
-    AnswerApproval, ChatScope, ChatView, CommandsView, ManagerStatus, SendMessage, SetEffort,
-    SetModel,
+    AnswerApproval, ChatView, CommandsView, ManagerStatus, SendMessage, SetEffort, SetModel,
 };
 use spool_core::chat::{ChatService, ImageId, MAX_IMAGE_BYTES, MAX_IMAGES, NewImage, Scope};
-use spool_core::tasks::TaskService;
 
+use super::scope::ScopeQuery;
 use crate::error::ApiError;
 use crate::http::AppState;
-use crate::manager::{Manager, Managers};
+use crate::manager::Managers;
 
 // Room for a full message: its images, a third larger in base64, and the text. Other
 // routes keep axum's limit of 2 MiB.
 const MAX_MESSAGE_BYTES: usize = MAX_IMAGES * MAX_IMAGE_BYTES / 3 * 4 + 1024 * 1024;
 
-// Every route takes `?task=` (a ref or an id) for that task's manager, and means the
-// root manager without it.
+// Every route takes `?task=` (a ref or an id) for that task's manager or `?chat=` (an
+// id) for a standalone chat, and means the root manager without them (`ScopeQuery`).
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/chat", get(view))
@@ -48,19 +47,19 @@ pub fn unannounced() -> Router<AppState> {
 // Starts the manager's Claude Code when it is not running, to ask it.
 async fn commands(
     State(state): State<AppState>,
-    Query(scope): Query<ChatScope>,
+    ScopeQuery(scope): ScopeQuery,
 ) -> Result<Json<CommandsView>, ApiError> {
-    let manager = manager(&state.managers, &state.tasks, scope).await?;
+    let manager = state.managers.get(scope).await?;
     Ok(Json(manager.commands().await?))
 }
 
 // Done when it answers: Claude Code has agreed to the model by then.
 async fn set_model(
     State(state): State<AppState>,
-    Query(scope): Query<ChatScope>,
+    ScopeQuery(scope): ScopeQuery,
     Json(body): Json<SetModel>,
 ) -> Result<StatusCode, ApiError> {
-    let manager = manager(&state.managers, &state.tasks, scope).await?;
+    let manager = state.managers.get(scope).await?;
     manager.set_model(body.model).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -68,19 +67,19 @@ async fn set_model(
 // Done when it answers: Claude Code works at the level by then.
 async fn set_effort(
     State(state): State<AppState>,
-    Query(scope): Query<ChatScope>,
+    ScopeQuery(scope): ScopeQuery,
     Json(body): Json<SetEffort>,
 ) -> Result<StatusCode, ApiError> {
-    let manager = manager(&state.managers, &state.tasks, scope).await?;
+    let manager = state.managers.get(scope).await?;
     manager.set_effort(body.effort).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn view(
     State(state): State<AppState>,
-    Query(scope): Query<ChatScope>,
+    ScopeQuery(scope): ScopeQuery,
 ) -> Result<Json<ChatView>, ApiError> {
-    let manager = manager(&state.managers, &state.tasks, scope).await?;
+    let manager = state.managers.get(scope).await?;
     Ok(Json(manager.view().await?))
 }
 
@@ -91,9 +90,8 @@ async fn statuses(State(managers): State<Managers>) -> Result<Json<Vec<ManagerSt
 // The user has the chat in front of them. Starts no manager.
 async fn seen(
     State(state): State<AppState>,
-    Query(scope): Query<ChatScope>,
+    ScopeQuery(scope): ScopeQuery,
 ) -> Result<StatusCode, ApiError> {
-    let scope = scope_of(&state.tasks, scope).await?;
     state.managers.seen(scope).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -101,7 +99,7 @@ async fn seen(
 // Accepted, not done: the reply arrives later through the event stream.
 async fn say(
     State(state): State<AppState>,
-    Query(scope): Query<ChatScope>,
+    ScopeQuery(scope): ScopeQuery,
     Json(body): Json<SendMessage>,
 ) -> Result<StatusCode, ApiError> {
     let images = body
@@ -114,7 +112,7 @@ async fn say(
             Ok(NewImage::new(data)?)
         })
         .collect::<Result<Vec<_>, ApiError>>()?;
-    let manager = manager(&state.managers, &state.tasks, scope).await?;
+    let manager = state.managers.get(scope).await?;
     manager.say_with(body.body, images).await?;
     Ok(StatusCode::ACCEPTED)
 }
@@ -139,59 +137,74 @@ async fn image(
 // message of its own once the task's manager is done.
 async fn instruct(
     State(state): State<AppState>,
-    Query(scope): Query<ChatScope>,
+    ScopeQuery(scope): ScopeQuery,
     Json(body): Json<SendMessage>,
 ) -> Result<StatusCode, ApiError> {
-    if scope.task.is_none() {
+    if !matches!(scope, Scope::Task(_)) {
         return Err(ApiError::BadRequest(
             "name the task whose manager is meant".into(),
         ));
     }
-    let manager = manager(&state.managers, &state.tasks, scope).await?;
+    let manager = state.managers.get(scope).await?;
     manager.hear(body.body, Scope::Root).await?;
     Ok(StatusCode::ACCEPTED)
 }
 
 async fn answer(
     State(state): State<AppState>,
-    Query(scope): Query<ChatScope>,
+    ScopeQuery(scope): ScopeQuery,
     Json(body): Json<AnswerApproval>,
 ) -> Result<StatusCode, ApiError> {
-    let manager = manager(&state.managers, &state.tasks, scope).await?;
+    let manager = state.managers.get(scope).await?;
     manager.answer(body.allow).await?;
     Ok(StatusCode::ACCEPTED)
 }
 
 async fn stop(
     State(state): State<AppState>,
-    Query(scope): Query<ChatScope>,
+    ScopeQuery(scope): ScopeQuery,
 ) -> Result<StatusCode, ApiError> {
-    let manager = manager(&state.managers, &state.tasks, scope).await?;
+    let manager = state.managers.get(scope).await?;
     manager.stop().await?;
     Ok(StatusCode::ACCEPTED)
 }
 
 async fn new_conversation(
     State(state): State<AppState>,
-    Query(scope): Query<ChatScope>,
+    ScopeQuery(scope): ScopeQuery,
 ) -> Result<StatusCode, ApiError> {
-    let manager = manager(&state.managers, &state.tasks, scope).await?;
+    let manager = state.managers.get(scope).await?;
     manager.new_conversation().await;
     Ok(StatusCode::ACCEPTED)
 }
 
-async fn manager(
-    managers: &Managers,
-    tasks: &TaskService,
-    scope: ChatScope,
-) -> Result<Manager, ApiError> {
-    let scope = scope_of(tasks, scope).await?;
-    Ok(managers.get(scope).await?)
-}
+#[cfg(test)]
+mod tests {
+    use spool_core::standalone::NewStandalone;
 
-async fn scope_of(tasks: &TaskService, scope: ChatScope) -> Result<Scope, ApiError> {
-    Ok(match scope.task {
-        Some(task) => Scope::Task(tasks.find(&task).await?.id),
-        None => Scope::Root,
-    })
+    use super::*;
+
+    // `spool tell` is the root manager's way to a task's manager, and to nobody else.
+    #[tokio::test]
+    async fn only_a_tasks_manager_can_be_instructed() {
+        let state = crate::http::test_state().await;
+        let new = NewStandalone {
+            dir: std::env::temp_dir().to_string_lossy().into_owned(),
+            model: None,
+        };
+        let chat = state.chats.create(new).await.unwrap();
+        let body = || {
+            Json(SendMessage {
+                body: "report".into(),
+                images: Vec::new(),
+            })
+        };
+
+        for scope in [Scope::Standalone(chat.id), Scope::Root] {
+            let told = instruct(State(state.clone()), ScopeQuery(scope), body()).await;
+            let refused = told.expect_err("it was told").into_response();
+            assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+        }
+        assert!(state.managers.statuses().await.unwrap().is_empty());
+    }
 }

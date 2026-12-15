@@ -6,6 +6,7 @@ use spool_api::requests::{CreateRequest, HandleRequest, MoveRequest, Raiser, Req
 use spool_core::chat::Scope;
 use spool_core::items::ItemId;
 use spool_core::requests::{self as core, NewRequest, Place, RequestId, RequestService};
+use spool_core::standalone::StandaloneId;
 use spool_core::tasks::TaskId;
 
 use crate::error::ApiError;
@@ -35,6 +36,9 @@ async fn raise(
             Raiser::User => core::Raiser::User,
             Raiser::RootManager => core::Raiser::Manager(Scope::Root),
             Raiser::TaskManager { task_id } => core::Raiser::Manager(Scope::Task(TaskId(task_id))),
+            Raiser::StandaloneChat { chat_id } => {
+                core::Raiser::Manager(Scope::Standalone(StandaloneId(chat_id)))
+            }
         },
         task: body.task,
         item: body.item.map(ItemId),
@@ -81,6 +85,9 @@ fn request_view(request: core::Request) -> RequestView {
             core::Raiser::User => Raiser::User,
             core::Raiser::Manager(Scope::Root) => Raiser::RootManager,
             core::Raiser::Manager(Scope::Task(task)) => Raiser::TaskManager { task_id: task.0 },
+            core::Raiser::Manager(Scope::Standalone(chat)) => {
+                Raiser::StandaloneChat { chat_id: chat.0 }
+            }
         },
         task_id: request.task_id.map(|id| id.0),
         item_id: request.item_id.map(|id| id.0),

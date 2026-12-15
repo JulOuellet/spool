@@ -28,7 +28,10 @@ after a change. There are no frontend tests.
 
 ## Built mode and dev mode
 
-`electron/main.cjs` is the whole Electron side: one window.
+`electron/main.cjs` is the Electron side: one window. `electron/preload.cjs`
+gives the page one function, `spoolShell.pickFolder`, which has the main
+process show the system's folder dialog; the page has no other access to Node.
+In a plain browser the function is absent and folders are typed.
 
 - Built (`npm run app`): the window loads `spool://app/`. The `spool` scheme is
   registered by the shell and serves the files of `dist/`. A scheme of its own
@@ -62,12 +65,14 @@ and the settings page.
 | `TaskMenu.svelte`, `ItemMenu.svelte`, `NewTask.svelte` | Changing and adding tasks and items by hand |
 | `QueueDock.svelte` | The queue, docked at the bottom of the board |
 | `chat.svelte.ts`, `Chat.svelte` | Store and panel for the conversation with one manager at a time |
+| `ChatBar.svelte`, `ChatIcon.svelte`, `NewChat.svelte` | The list of chats (main manager, task managers, standalone chats) and the mark of each kind; creating a standalone chat, reopening or deleting a closed one |
 | `ToolCall.svelte`, `Subagents.svelte`, `SlashMenu.svelte` | A manager's tool calls and approvals, its running subagents, the slash command list |
 | `drafts.svelte.ts`, `history.svelte.ts` | Each chat's unsent text and images; recalling sent prompts with the arrow keys |
 | `markdown.ts`, `highlight.ts` | Rendering replies: markdown made safe, code highlighted |
 | `Terminal.svelte` | A chat's terminal (xterm.js) over a WebSocket |
 | `usage.svelte.ts`, `PlanUsage.svelte` | The Claude plan's limits and their meters |
 | `Settings.svelte` | The settings page |
+| `FolderField.svelte`, `shell.ts` | A folder's path, typed or chosen with the system's dialog through the Electron bridge |
 | `coalesce.ts`, `dates.ts`, `focus.ts`, `ConfirmButton.svelte` | Small helpers |
 
 Stores are `*.svelte.ts` files using Svelte 5 runes. The app refetches when

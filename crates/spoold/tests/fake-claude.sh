@@ -4,6 +4,12 @@
 model=claude-test-1
 # The reasoning level asked for; empty while none is.
 effort=
+# The first line of the instructions it was started with.
+told=
+for arg; do
+    [ "$previous" = --append-system-prompt ] && told=$(printf '%s\n' "$arg" | head -n 1)
+    previous=$arg
+done
 # The tokens in the conversation: each message of the user adds some.
 context=0
 
@@ -291,6 +297,10 @@ while IFS= read -r line; do
         agent_ended d2 toolu_7 completed 21002
         echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Two are done."}]},"parent_tool_use_id":null}'
         echo '{"type":"result","subtype":"success","is_error":false,"result":"Two are done."}'
+        ;;
+    *'who are you'*)
+        echo '{"type":"assistant","message":{"content":[{"type":"text","text":"'"$SPOOL_MANAGER in $PWD: $told"'"}]}}'
+        echo '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
         ;;
     *where*)
         echo '{"type":"assistant","message":{"content":[{"type":"text","text":"In '"$PWD"'"}]}}'

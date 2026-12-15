@@ -1,7 +1,7 @@
 <script lang="ts">
   // The list above the chat input while it holds a slash command: the commands of the
   // manager's Claude Code, then, after a command that offers a choice, what to choose from.
-  import { api, type CommandView, type CommandsView } from './api'
+  import { api, type CommandView, type CommandsView, type Scope } from './api'
   import { chat, newConversation, say, setEffort, setModel } from './chat.svelte'
 
   // `quiet`: the text is a prompt recalled from the history, not a command being typed.
@@ -19,7 +19,7 @@
 
   let offer = $state<CommandsView | null>(null)
   // Whose commands `offer` holds: undefined for nobody's yet.
-  let offerOf: number | null | undefined
+  let offerOf: Scope | undefined
   let failure = $state('')
   let index = $state(0)
   // Closed with Escape, until the text changes.
@@ -35,17 +35,17 @@
   // know, and the commands can change during a conversation.
   $effect(() => {
     if (!slash) return
-    const task = chat.task
-    if (task !== offerOf) offer = null
+    const scope = chat.scope
+    if (scope !== offerOf) offer = null
     failure = ''
-    api.commands(task).then(
+    api.commands(scope).then(
       (view) => {
-        if (task !== chat.task) return
+        if (scope !== chat.scope) return
         offer = view
-        offerOf = task
+        offerOf = scope
       },
       (error) => {
-        if (task === chat.task) failure = error instanceof Error ? error.message : String(error)
+        if (scope === chat.scope) failure = error instanceof Error ? error.message : String(error)
       },
     )
   })
