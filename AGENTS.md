@@ -257,6 +257,10 @@ root manager for the whole board and one manager per task; a chat's scope is
   second while changes keep coming (`RELOAD_MS` in `chat.svelte.ts`): at once after a quiet
   moment or after something the user did, else when the second is over. Each reload still
   reads the whole conversation.
+- The conversation follows what arrives only while the user is at its end
+  (`follow.svelte.ts`). A move up, told from the log's `scroll` and `wheel` events, stops
+  that until they are back within a few pixels of the end, send a message, change chats
+  or click the round button shown meanwhile, which has a dot when something arrived.
 - In the app the chat is chosen explicitly and the board follows it, never the
   other way round (`chat.svelte.ts`, `Chat.svelte`).
 - Routes, all taking `?task=<ref or id>` for a task's manager: `GET /chat`,
