@@ -1,6 +1,7 @@
 use chrono::{DateTime, Utc};
 use sqlx::{SqliteConnection, SqlitePool};
 
+use crate::items::ItemId;
 use crate::tasks::TaskId;
 use crate::{Error, Result};
 
@@ -170,6 +171,16 @@ pub enum Role {
     Peer,
 }
 
+/// How a subagent of a manager ended.
+// Must match the CHECK constraint on chat_messages.subagent_end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type)]
+#[sqlx(rename_all = "snake_case")]
+pub enum SubagentEnd {
+    Finished,
+    Failed,
+    Stopped,
+}
+
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct Message {
     pub id: MessageId,
@@ -190,6 +201,20 @@ pub struct Message {
     /// For a user message: whether the user said it by handling a request in the queue
     /// rather than by typing it in the chat.
     pub from_queue: bool,
+    /// Set on a message that records the end of one of the manager's subagents, whose
+    /// report is the body. Its role is `Peer`: the table's roles cannot grow without
+    /// rebuilding it.
+    pub subagent_end: Option<SubagentEnd>,
+    /// The agent's id for a subagent: the one that ended, or on a tool message the one
+    /// the call started.
+    pub subagent_id: Option<String>,
+    /// For the end of a subagent: what it was for, in the manager's words.
+    pub subagent_description: Option<String>,
+    /// For the end of a subagent: the item it worked on, when that was known.
+    pub subagent_item_id: Option<ItemId>,
+    /// Whether this is the first thing the manager said or did in a turn its agent
+    /// started by itself, which no message of anyone's comes before.
+    pub starts_turn: bool,
     pub created_at: DateTime<Utc>,
     // Not a column: filled from chat_images. The images themselves are read one by one.
     #[sqlx(skip)]
@@ -206,6 +231,18 @@ pub struct ToolCall<'a> {
     pub input: &'a str,
     /// What it did, in one line.
     pub summary: &'a str,
+}
+
+/// A subagent of the manager that ended, to be recorded as a message.
+#[derive(Debug, Clone, Copy)]
+pub struct EndedSubagent<'a> {
+    /// The agent's id for it.
+    pub id: &'a str,
+    pub description: &'a str,
+    pub item: Option<ItemId>,
+    pub end: SubagentEnd,
+    /// What it told the manager, which may be nothing.
+    pub report: &'a str,
 }
 
 #[derive(Clone)]
@@ -296,7 +333,24 @@ impl ChatService {
             return Err(Error::EmptyMessage);
         }
         let mut conn = self.pool.acquire().await?;
-        Ok(insert(&mut conn, session_id, role, body, None, None).await?)
+        Ok(insert(&mut conn, session_id, role, body, None, None, false).await?)
+    }
+
+    /// Records what the manager said. `starts_turn` says that it is the first thing the
+    /// manager says or does in a turn its agent started by itself.
+    pub async fn append_reply(
+        &self,
+        session_id: &str,
+        body: &str,
+        starts_turn: bool,
+    ) -> Result<Message> {
+        let body = body.trim();
+        if body.is_empty() {
+            return Err(Error::EmptyMessage);
+        }
+        let mut conn = self.pool.acquire().await?;
+        let role = Role::Manager;
+        Ok(insert(&mut conn, session_id, role, body, None, None, starts_turn).await?)
     }
 
     /// Records what the user let the manager know by handling a request in the queue.
@@ -325,7 +379,7 @@ impl ChatService {
             return Err(Error::TooManyImages);
         }
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let mut message = insert(&mut tx, session_id, Role::User, body, None, None).await?;
+        let mut message = insert(&mut tx, session_id, Role::User, body, None, None, false).await?;
         for image in images {
             let id = insert_image(&mut tx, message.id, image).await?;
             message.images.push(id);
@@ -348,12 +402,18 @@ impl ChatService {
             body,
             None,
             from.task_id(),
+            false,
         )
         .await?)
     }
 
-    /// Records something the manager did.
-    pub async fn append_tool(&self, session_id: &str, call: ToolCall<'_>) -> Result<Message> {
+    /// Records something the manager did. `starts_turn` is as in `append_reply`.
+    pub async fn append_tool(
+        &self,
+        session_id: &str,
+        call: ToolCall<'_>,
+        starts_turn: bool,
+    ) -> Result<Message> {
         let mut conn = self.pool.acquire().await?;
         Ok(insert(
             &mut conn,
@@ -362,8 +422,41 @@ impl ChatService {
             call.summary,
             Some(call),
             None,
+            starts_turn,
         )
         .await?)
+    }
+
+    /// Records that a subagent of the manager ended. An item that no longer exists is
+    /// left out.
+    pub async fn append_subagent_end(
+        &self,
+        session_id: &str,
+        ended: EndedSubagent<'_>,
+    ) -> Result<Message> {
+        let mut conn = self.pool.acquire().await?;
+        match insert_subagent_end(&mut conn, session_id, ended).await {
+            Err(sqlx::Error::Database(err)) if err.is_foreign_key_violation() => {
+                let ended = EndedSubagent {
+                    item: None,
+                    ..ended
+                };
+                Ok(insert_subagent_end(&mut conn, session_id, ended).await?)
+            }
+            inserted => Ok(inserted?),
+        }
+    }
+
+    /// Notes on the message of a tool call which subagent the call started. Does nothing
+    /// when the call is not known.
+    pub async fn set_started_subagent(
+        &self,
+        session_id: &str,
+        tool_use_id: &str,
+        subagent_id: &str,
+    ) -> Result<()> {
+        let mut conn = self.pool.acquire().await?;
+        Ok(update_started_subagent(&mut conn, session_id, tool_use_id, subagent_id).await?)
     }
 
     /// Attaches a tool's result to the message that recorded its call. Does nothing when
@@ -529,11 +622,12 @@ async fn insert(
     body: &str,
     tool: Option<ToolCall<'_>>,
     from_task: Option<TaskId>,
+    starts_turn: bool,
 ) -> sqlx::Result<Message> {
     sqlx::query_as(
         "INSERT INTO chat_messages \
-         (session_id, role, body, tool_name, tool_input, tool_use_id, from_task_id) \
-         VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *",
+         (session_id, role, body, tool_name, tool_input, tool_use_id, from_task_id, starts_turn) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
     )
     .bind(session_id)
     .bind(role)
@@ -542,6 +636,7 @@ async fn insert(
     .bind(tool.map(|tool| tool.input))
     .bind(tool.map(|tool| tool.id))
     .bind(from_task)
+    .bind(starts_turn)
     .fetch_one(conn)
     .await
 }
@@ -560,6 +655,43 @@ async fn insert_from_queue(
     .bind(body)
     .fetch_one(conn)
     .await
+}
+
+async fn insert_subagent_end(
+    conn: &mut SqliteConnection,
+    session_id: &str,
+    ended: EndedSubagent<'_>,
+) -> sqlx::Result<Message> {
+    sqlx::query_as(
+        "INSERT INTO chat_messages (session_id, role, body, subagent_end, subagent_id, \
+         subagent_description, subagent_item_id) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *",
+    )
+    .bind(session_id)
+    .bind(Role::Peer)
+    .bind(ended.report.trim())
+    .bind(ended.end)
+    .bind(ended.id)
+    .bind(ended.description)
+    .bind(ended.item)
+    .fetch_one(conn)
+    .await
+}
+
+async fn update_started_subagent(
+    conn: &mut SqliteConnection,
+    session_id: &str,
+    tool_use_id: &str,
+    subagent_id: &str,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE chat_messages SET subagent_id = ? WHERE session_id = ? AND tool_use_id = ?",
+    )
+    .bind(subagent_id)
+    .bind(session_id)
+    .bind(tool_use_id)
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 async fn update_tool_output(
@@ -751,7 +883,7 @@ mod tests {
             summary: "spool queue",
         };
 
-        chat.append_tool("a", call).await.unwrap();
+        chat.append_tool("a", call, false).await.unwrap();
         let said = chat.append("a", Role::Manager, "Done.").await.unwrap();
         let history = chat.history("a").await.unwrap();
 
@@ -772,13 +904,14 @@ mod tests {
             input: "{}",
             summary: "cargo test",
         };
-        chat.append_tool("a", call).await.unwrap();
+        chat.append_tool("a", call, false).await.unwrap();
         chat.append_tool(
             "a",
             ToolCall {
                 id: "toolu_2",
                 ..call
             },
+            false,
         )
         .await
         .unwrap();
@@ -969,6 +1102,116 @@ mod tests {
         assert_eq!(history[1].role, Role::User);
         assert_eq!(history[1].body, "handled");
         assert!(history[1].from_queue);
+    }
+
+    #[tokio::test]
+    async fn the_end_of_a_subagent_is_kept_with_its_report_and_its_item() {
+        use crate::items::{ItemService, NewItem};
+
+        let pool = crate::db::test_pool().await;
+        let chat = ChatService::new(pool.clone());
+        let tasks = TaskService::new(pool.clone());
+        let items = ItemService::new(pool);
+        let export = task(&tasks, "export").await;
+        let new = NewItem {
+            title: "Add the endpoint".into(),
+            task: export.0.to_string(),
+        };
+        let item = items.create(new).await.unwrap().id;
+        chat.start_session(Scope::Task(export), "a").await.unwrap();
+        let call = ToolCall {
+            id: "toolu_1",
+            name: "Agent",
+            input: "{}",
+            summary: "Agent",
+        };
+        chat.append_tool("a", call, false).await.unwrap();
+        let ended = EndedSubagent {
+            id: "a1",
+            description: "#1 Add the endpoint",
+            item: Some(item),
+            end: SubagentEnd::Failed,
+            report: " It does not build. ",
+        };
+
+        chat.set_started_subagent("a", "toolu_1", "a1")
+            .await
+            .unwrap();
+        chat.append_subagent_end("a", ended).await.unwrap();
+        let silent = EndedSubagent {
+            id: "a2",
+            item: Some(ItemId(99)),
+            end: SubagentEnd::Stopped,
+            report: "",
+            ..ended
+        };
+        chat.append_subagent_end("a", silent).await.unwrap();
+        chat.append_reply("a", "It failed.", true).await.unwrap();
+        chat.append_reply("a", "I will try again.", false)
+            .await
+            .unwrap();
+        let empty = chat.append_reply("a", " ", true).await;
+        assert!(matches!(empty, Err(Error::EmptyMessage)));
+        let history = chat.history("a").await.unwrap();
+
+        assert_eq!(history[0].subagent_id.as_deref(), Some("a1"));
+        assert_eq!(history[0].subagent_end, None);
+        assert_eq!(history[1].role, Role::Peer);
+        assert_eq!(history[1].body, "It does not build.");
+        assert_eq!(history[1].subagent_end, Some(SubagentEnd::Failed));
+        assert_eq!(history[1].subagent_id.as_deref(), Some("a1"));
+        assert_eq!(
+            history[1].subagent_description.as_deref(),
+            Some("#1 Add the endpoint")
+        );
+        assert_eq!(history[1].subagent_item_id, Some(item));
+        assert!(!history[1].starts_turn);
+        assert_eq!(history[2].body, "");
+        assert_eq!(history[2].subagent_end, Some(SubagentEnd::Stopped));
+        assert_eq!(history[2].subagent_item_id, None);
+        assert_eq!(history[3].role, Role::Manager);
+        assert!(history[3].starts_turn);
+        assert!(!history[4].starts_turn);
+
+        items.remove(item).await.unwrap();
+        let history = chat.history("a").await.unwrap();
+        assert_eq!(history[1].subagent_item_id, None);
+    }
+
+    // The columns for subagents are added to the table as it stands: rebuilding it would
+    // delete the images of every message.
+    #[tokio::test]
+    async fn messages_from_before_subagent_ends_keep_their_images() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let mut before = sqlx::migrate!();
+        let migrations = before.migrations.to_vec();
+        let earlier = migrations
+            .into_iter()
+            .filter(|migration| migration.version < 18);
+        before.migrations = std::borrow::Cow::Owned(earlier.collect());
+        before.run(&pool).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO chat_sessions (id) VALUES ('s');
+             INSERT INTO chat_messages (id, session_id, role, body) VALUES
+                 (1, 's', 'user', 'look'), (2, 's', 'manager', 'Seen.'), (3, 's', 'peer', 'Go on.');
+             INSERT INTO chat_images (message_id, media_type, data) VALUES (1, 'png', x'00');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        sqlx::migrate!().run(&pool).await.unwrap();
+
+        let history = ChatService::new(pool).history("s").await.unwrap();
+        assert_eq!(history.len(), 3);
+        assert_eq!(history[0].images.len(), 1);
+        assert!(history.iter().all(|message| {
+            message.subagent_end.is_none() && message.subagent_id.is_none() && !message.starts_turn
+        }));
     }
 
     #[tokio::test]

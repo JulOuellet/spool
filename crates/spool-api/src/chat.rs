@@ -35,6 +35,8 @@ pub enum Role {
     Peer,
     /// Said by the user through the queue: a request this manager raised was handled.
     Queue,
+    /// A subagent of the manager ended; the body is what it reported, which may be empty.
+    Subagent,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -51,7 +53,29 @@ pub struct MessageView {
     /// The ids of the images attached to a user message, each served by
     /// `GET /chat/images/{id}`.
     pub images: Vec<i64>,
+    /// For a subagent message: the subagent that ended.
+    pub subagent: Option<SubagentEnd>,
+    /// For the tool message of a call that started a subagent: that subagent's id, as in
+    /// `SubagentEnd` and `SubagentView`.
+    pub started_subagent: Option<String>,
+    /// Whether this is the first thing the manager said or did in a turn that nobody
+    /// asked for: Claude Code starts one when a subagent in the background ends.
+    pub starts_turn: bool,
     pub created_at: DateTime<Utc>,
+}
+
+/// A subagent that ended, as the conversation records it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubagentEnd {
+    /// Claude Code's id for it, as in `SubagentView`.
+    pub id: String,
+    /// What it was for, as the manager put it when starting it.
+    pub description: String,
+    /// The item of the manager's task it worked on, when that was known and the item
+    /// still exists.
+    pub item_id: Option<i64>,
+    /// Never `running`.
+    pub status: SubagentStatus,
 }
 
 /// A use of one of Claude Code's tools. The input's shape depends on the tool: a

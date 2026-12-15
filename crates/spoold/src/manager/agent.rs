@@ -68,6 +68,9 @@ pub(super) enum Event {
     Returned(Vec<ToolResult>),
     /// The agent will not use a tool before the user has agreed.
     Approval(Approval),
+    /// A turn starts: one that an `Ask::Turn` asked for, or one the agent starts by
+    /// itself, as it may when a subagent in the background has ended.
+    TurnStarted,
     TurnEnded {
         failed: bool,
         /// The reply, or what went wrong.

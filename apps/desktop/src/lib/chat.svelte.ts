@@ -121,13 +121,16 @@ const refreshShown = coalesced(async () => {
 })
 
 // Messages already on screen are kept as the same objects, so that only new ones, and
-// tool calls whose output arrived, are rendered.
+// tool calls spoold has learned more of (the output, the subagent it started), are rendered.
 function merged(shown: ChatMessage[], fresh: ChatMessage[]): ChatMessage[] {
   const known = new Map(shown.map((message) => [message.id, message]))
   return fresh.map((message) => {
     const old = known.get(message.id)
     const same =
-      old && old.tool?.output === message.tool?.output && old.tool?.failed === message.tool?.failed
+      old &&
+      old.tool?.output === message.tool?.output &&
+      old.tool?.failed === message.tool?.failed &&
+      old.started_subagent === message.started_subagent
     return same ? old : message
   })
 }

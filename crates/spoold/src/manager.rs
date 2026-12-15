@@ -3,7 +3,7 @@
 //! What is said to an agent and heard from it is in the terms of `agent`; how that travels
 //! is the affair of the adapter there.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -12,10 +12,12 @@ use std::time::Duration;
 use chrono::Utc;
 use spool_api::chat::{
     ApprovalView, ChatView, CommandView, CommandsView, ContextView, ManagerStatus, MessageView,
-    ModelView, Role as ApiRole, ToolCall as ApiToolCall, Unread as ApiUnread,
+    ModelView, Role as ApiRole, SubagentEnd as ApiSubagentEnd, SubagentStatus,
+    ToolCall as ApiToolCall, Unread as ApiUnread,
 };
 use spool_core::chat::{
-    self, ChatService, ContextUsage, ManagerModel, Message, NewImage, Role, Scope, ToolCall, Unread,
+    self, ChatService, ContextUsage, EndedSubagent, ManagerModel, Message, NewImage, Role, Scope,
+    SubagentEnd, ToolCall, Unread,
 };
 use spool_core::items::{ItemId, ItemService};
 use spool_core::requests::{Raiser, Request};
@@ -32,8 +34,8 @@ use crate::usage::PlanUsage;
 mod agent;
 mod subagents;
 
-use agent::{Agent, Approval, Ask, Event, Launch, Offer, Part, Tool};
-use subagents::{Change, Subagents, described_item, items_ran};
+use agent::{Agent, Approval, Ask, Event, Launch, Offer, Part, SubagentNews, Tool};
+use subagents::{Change, Outcome, Subagents, described_item, items_ran};
 
 const PROMPT: &str = include_str!("manager_prompt.md");
 const ROOT_PROMPT: &str = include_str!("manager_prompt_root.md");
@@ -416,6 +418,10 @@ impl Manager {
             progress_due: None,
             waking: Vec::new(),
             chosen_model: chosen,
+            own_turn: None,
+            ended: Vec::new(),
+            owed: HashSet::new(),
+            report_next: false,
         };
         tokio::spawn(worker.run(inbox));
 
@@ -595,6 +601,24 @@ struct Worker {
     /// The model the user chose, asked for again each time Claude Code is started,
     /// since it only holds for the process it was set in. Stored with `State::model`.
     chosen_model: Option<String>,
+    /// Set while the turn being worked on is one the agent started by itself.
+    own_turn: Option<OwnTurn>,
+    /// The subagents that ended in the background during the turn being worked on. The
+    /// agent reacts to each with a turn of its own once this one is over, so their ends
+    /// are recorded then, each before the reply it gets.
+    ended: Vec<Outcome>,
+    /// The running subagents that were started in a turn the root manager asked for.
+    owed: HashSet<String>,
+    /// Whether the next turn the agent starts by itself is its reaction to the end of
+    /// one of those, which the root manager is told the outcome of.
+    report_next: bool,
+}
+
+/// A turn the agent started by itself, as it does when a subagent in the background ends.
+struct OwnTurn {
+    /// Whether the manager has said or done anything in it yet. Some of these turns
+    /// stay empty.
+    spoke: bool,
 }
 
 impl Worker {
@@ -839,6 +863,10 @@ impl Worker {
         self.agent = None;
         lock(&self.state).subagents.stop_all(Utc::now());
         self.waking.clear();
+        self.own_turn = None;
+        self.ended.clear();
+        self.owed.clear();
+        self.report_next = false;
     }
 
     async fn new_conversation(&mut self) {
@@ -907,8 +935,43 @@ impl Worker {
             Event::Subagent(news) => {
                 // Looked up before the lock is taken, which cannot be held while waiting.
                 let item = self.own_item(described_item(&news)).await;
-                let change = lock(&self.state).subagents.heard(news, item, Utc::now());
+                let started = match &news {
+                    SubagentNews::Started { id, call, .. } => Some((id.clone(), call.clone())),
+                    _ => None,
+                };
+                let ended = match &news {
+                    SubagentNews::Ended { id, .. } => Some(id.clone()),
+                    _ => None,
+                };
+                let (change, outcome) = {
+                    let mut state = lock(&self.state);
+                    let change = state.subagents.heard(news, item, Utc::now());
+                    let ended = ended.filter(|_| change == Change::Status);
+                    (change, ended.and_then(|id| state.subagents.outcome(&id)))
+                };
+                if change == Change::Status
+                    && let Some((id, call)) = started
+                {
+                    self.subagent_started(id, call.as_deref()).await;
+                }
+                if let Some(outcome) = outcome {
+                    self.subagent_ended(outcome).await;
+                }
                 self.subagents_changed(change);
+            }
+            Event::TurnStarted => {
+                {
+                    let mut state = lock(&self.state);
+                    // The start of a turn that was asked for, which is under way already.
+                    if state.busy {
+                        return;
+                    }
+                    state.busy = true;
+                    state.error = None;
+                }
+                self.own_turn = Some(OwnTurn { spoke: false });
+                self.reporting = std::mem::take(&mut self.report_next);
+                self.changed();
             }
             Event::TerminalOnly(names) => lock(&self.state).terminal_only = names,
             Event::Commands(commands) => {
@@ -986,7 +1049,7 @@ impl Worker {
                     match part {
                         Part::Text(text) => {
                             lock(&self.state).draft.clear();
-                            self.record(Role::Manager, &text).await;
+                            self.record(&text).await;
                         }
                         Part::Tool { id, tool } => self.record_tool(&id, &tool).await,
                     }
@@ -998,6 +1061,7 @@ impl Worker {
                     return;
                 };
                 for result in results {
+                    lock(&self.state).subagents.call_returned(&result.id);
                     let output = shortened(result.output, OUTPUT_LENGTH);
                     let saved = self
                         .chat
@@ -1016,16 +1080,22 @@ impl Worker {
             Event::TurnEnded { failed, text } => {
                 // A turn the user stopped ends as a failed one, which it is not to them.
                 let stopped = std::mem::take(&mut lock(&self.state).stopping);
-                // Stopping was the user's own doing, so it leaves nothing to tell them.
-                // Marked before the manager shows as idle, so that whoever sees it idle
-                // sees the mark too.
-                if !stopped {
+                // A turn of the agent's own in which the manager said nothing.
+                let empty = self.own_turn.take().is_some_and(|turn| !turn.spoke) && !failed;
+                // Stopping was the user's own doing, so it leaves nothing to tell them,
+                // and neither does an empty turn. Marked before the manager shows as
+                // idle, so that whoever sees it idle sees the mark too.
+                if !stopped && !empty {
                     let unread = if failed {
                         Unread::Failed
                     } else {
                         Unread::Finished
                     };
                     self.mark(unread).await;
+                }
+                // Recorded before the manager shows as idle, as the mark is.
+                for ended in std::mem::take(&mut self.ended) {
+                    self.record_end(ended).await;
                 }
                 let outcome = {
                     let mut state = lock(&self.state);
@@ -1055,7 +1125,12 @@ impl Worker {
                     }
                 };
                 self.changed();
-                self.report(outcome);
+                if empty {
+                    // The turn that reacts to the subagent's end is still to come.
+                    self.report_next |= std::mem::take(&mut self.reporting);
+                } else {
+                    self.report(outcome);
+                }
                 self.ask(Ask::Context).await;
                 self.ask_usage().await;
             }
@@ -1100,14 +1175,79 @@ impl Worker {
         }
     }
 
-    async fn record(&mut self, role: Role, body: &str) {
+    async fn record(&mut self, body: &str) {
         let Some(session) = lock(&self.state).session.clone() else {
             return;
         };
-        match self.chat.append(&session.id, role, body).await {
-            // Claude Code sometimes sends empty text; there is nothing to keep.
-            Ok(_) | Err(spool_core::Error::EmptyMessage) => {}
-            Err(err) => error!(%err, "could not save a manager message"),
+        // Claude Code sometimes sends empty text; there is nothing to keep.
+        if body.trim().is_empty() {
+            return;
+        }
+        let starts_turn = self.speaks();
+        let saved = self.chat.append_reply(&session.id, body, starts_turn);
+        if let Err(err) = saved.await {
+            error!(%err, "could not save a manager message");
+        }
+    }
+
+    /// Notes that the manager says or does something. Answers whether it is the first
+    /// time in a turn the agent started by itself: the message is then recorded as the
+    /// turn's first, since no other message says that a turn starts there.
+    fn speaks(&mut self) -> bool {
+        match &mut self.own_turn {
+            Some(turn) => !std::mem::replace(&mut turn.spoke, true),
+            None => false,
+        }
+    }
+
+    /// A subagent started. The message of the call that started it, if there is one,
+    /// then names it.
+    async fn subagent_started(&mut self, id: String, call: Option<&str>) {
+        let session = lock(&self.state).session.clone();
+        if let Some((session, call)) = session.zip(call)
+            && let Err(err) = self.chat.set_started_subagent(&session.id, call, &id).await
+        {
+            error!(%err, "could not note which subagent a call started");
+        }
+        if self.reporting {
+            self.owed.insert(id);
+        }
+    }
+
+    /// A subagent ended. That is recorded in the conversation where the manager comes
+    /// to react to it: at once, unless it ended in the background of a turn.
+    async fn subagent_ended(&mut self, outcome: Outcome) {
+        let (busy, stopping) = {
+            let state = lock(&self.state);
+            (state.busy, state.stopping)
+        };
+        if stopping && outcome.end == SubagentEnd::Stopped {
+            // The user stopped the turn and every subagent with it, which they need
+            // not be told once per subagent.
+            self.owed.remove(&outcome.id);
+        } else if busy && outcome.background {
+            self.ended.push(outcome);
+        } else {
+            self.record_end(outcome).await;
+        }
+    }
+
+    async fn record_end(&mut self, outcome: Outcome) {
+        if self.owed.remove(&outcome.id) && outcome.background {
+            self.report_next = true;
+        }
+        let Some(session) = lock(&self.state).session.clone() else {
+            return;
+        };
+        let ended = EndedSubagent {
+            id: &outcome.id,
+            description: &outcome.description,
+            item: outcome.item,
+            end: outcome.end,
+            report: &outcome.report,
+        };
+        if let Err(err) = self.chat.append_subagent_end(&session.id, ended).await {
+            error!(%err, "could not save the end of a subagent");
         }
     }
 
@@ -1121,7 +1261,9 @@ impl Worker {
             input: &tool.input.to_string(),
             summary: &tool.summary(),
         };
-        if let Err(err) = self.chat.append_tool(&session.id, call).await {
+        let starts_turn = self.speaks();
+        let saved = self.chat.append_tool(&session.id, call, starts_turn);
+        if let Err(err) = saved.await {
             error!(%err, "could not save a manager tool call");
         }
     }
@@ -1336,6 +1478,16 @@ fn api_unread(unread: Unread) -> ApiUnread {
 
 fn message_view(message: Message) -> MessageView {
     let output = message.tool_output;
+    let subagent = message.subagent_end.map(|end| ApiSubagentEnd {
+        id: message.subagent_id.clone().unwrap_or_default(),
+        description: message.subagent_description.clone().unwrap_or_default(),
+        item_id: message.subagent_item_id.map(|id| id.0),
+        status: match end {
+            SubagentEnd::Finished => SubagentStatus::Finished,
+            SubagentEnd::Failed => SubagentStatus::Failed,
+            SubagentEnd::Stopped => SubagentStatus::Stopped,
+        },
+    });
     MessageView {
         id: message.id.0,
         role: match message.role {
@@ -1343,8 +1495,12 @@ fn message_view(message: Message) -> MessageView {
             Role::User => ApiRole::User,
             Role::Manager => ApiRole::Manager,
             Role::Tool => ApiRole::Tool,
+            Role::Peer if subagent.is_some() => ApiRole::Subagent,
             Role::Peer => ApiRole::Peer,
         },
+        started_subagent: message.subagent_id.filter(|_| subagent.is_none()),
+        subagent,
+        starts_turn: message.starts_turn,
         from_task: message.from_task_id.map(|id| id.0),
         images: message.images.iter().map(|id| id.0).collect(),
         body: message.body,
@@ -1370,7 +1526,6 @@ mod tests {
     use std::path::Path;
     use std::time::Duration;
 
-    use spool_api::chat::SubagentStatus;
     use spool_api::usage::UsageView;
     use spool_core::items::NewItem;
     use spool_core::requests::{NewRequest, Place, RequestService};
@@ -1937,9 +2092,10 @@ mod tests {
         let manager = manager_running(FAKE_CLAUDE).await;
 
         manager.say("start two subagents".into()).await.unwrap();
-        let view = eventually(&manager, |view| !view.busy && view.messages.len() == 4).await;
+        let view = eventually(&manager, |view| !view.busy && view.messages.len() == 6).await;
 
-        // What the subagents did is not the manager's doing.
+        // What the subagents did is not the manager's doing: only how each ended is kept,
+        // with its report, where it ended.
         assert_eq!(
             transcript(&view)[1..],
             [
@@ -1951,9 +2107,31 @@ mod tests {
                     ApiRole::Tool,
                     r#"Agent {"description":"Run false","prompt":"Do it.","run_in_background":false,"subagent_type":"general-purpose"}"#
                 ),
+                (ApiRole::Subagent, "It printed hi."),
+                (ApiRole::Subagent, ""),
                 (ApiRole::Manager, "Both are back."),
             ]
         );
+        let ends: Vec<_> = view.messages[3..5]
+            .iter()
+            .map(|message| message.subagent.as_ref().unwrap())
+            .map(|end| (end.id.as_str(), end.description.as_str(), end.status))
+            .collect();
+        assert_eq!(
+            ends,
+            [
+                ("a1", "Run echo hi", SubagentStatus::Finished),
+                ("a2", "Run false", SubagentStatus::Failed),
+            ]
+        );
+        // Each call names the subagent it started, and nothing else does.
+        let started: Vec<_> = view
+            .messages
+            .iter()
+            .map(|message| message.started_subagent.as_deref())
+            .collect();
+        assert_eq!(started, [None, Some("a1"), Some("a2"), None, None, None]);
+        assert!(view.messages.iter().all(|message| !message.starts_turn));
         let call = view.messages[2].tool.as_ref().unwrap();
         assert_eq!(call.output.as_deref(), Some("The subagent failed."));
         assert!(call.failed);
@@ -1983,7 +2161,7 @@ mod tests {
 
         // The next message clears those that ended.
         manager.say("hello".into()).await.unwrap();
-        let view = eventually(&manager, |view| !view.busy && view.messages.len() == 7).await;
+        let view = eventually(&manager, |view| !view.busy && view.messages.len() == 9).await;
         assert!(view.subagents.is_empty());
     }
 
@@ -2152,10 +2330,15 @@ mod tests {
         assert!(busy(&rig).await);
 
         manager.say("is it done?".into()).await.unwrap();
-        let view = eventually(&manager, |view| !view.busy && view.messages.len() == 5).await;
+        let view = eventually(&manager, |view| !view.busy && view.messages.len() == 6).await;
         assert_eq!(
             subagents(&view),
             [("Watch the build", SubagentStatus::Finished)]
+        );
+        // It ended in the background of the user's turn, so that is told after the turn.
+        assert_eq!(
+            transcript(&view)[4..],
+            [(ApiRole::Manager, "It is."), (ApiRole::Subagent, "")]
         );
         assert_eq!(
             view.subagents[0].steps[0].tool.output.as_deref(),
@@ -2195,6 +2378,148 @@ mod tests {
         );
         assert_eq!(view.subagents[0].tokens, Some(20005));
         assert_eq!(view.subagents[1].tokens, None);
+        // The user stopped them: the conversation does not tell them so once for each.
+        assert!(
+            view.messages
+                .iter()
+                .all(|message| message.role != ApiRole::Subagent)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_subagent_that_ends_in_the_background_gets_a_turn_of_the_managers_own() {
+        let rig = managers_running(FAKE_CLAUDE).await;
+        let export = rig.task("export", Some(&new_folder())).await;
+        let billing = rig.task("billing", Some(&new_folder())).await;
+        let new = NewItem {
+            title: "endpoint".into(),
+            task: export.id.0.to_string(),
+        };
+        rig.items.create(new).await.unwrap();
+        let scope = Scope::Task(export.id);
+        let root = rig.managers.get(Scope::Root).await.unwrap();
+        let manager = rig.managers.get(scope).await.unwrap();
+        let other = rig.managers.get(Scope::Task(billing.id)).await.unwrap();
+        let ask = || String::from("start both in the background");
+
+        // The root manager asks one task's manager, the user the other's.
+        manager.hear(ask(), Scope::Root).await.unwrap();
+        other.say(ask()).await.unwrap();
+        // The first subagent has ended, and Claude Code has started a turn about it.
+        let view = eventually(&manager, |view| {
+            view.busy
+                && view
+                    .messages
+                    .last()
+                    .is_some_and(|last| last.role == ApiRole::Subagent)
+        })
+        .await;
+
+        assert_eq!(view.messages.len(), 5);
+        let end = view.messages[4].subagent.as_ref().unwrap();
+        assert_eq!(view.messages[4].body, "The endpoint is in.");
+        assert_eq!((end.id.as_str(), end.item_id), ("e1", Some(1)));
+        assert_eq!(end.status, SubagentStatus::Finished);
+        assert_eq!(manager.say("hello".into()).await, Err(Refusal::Busy));
+        rig.managers.seen(scope).await.unwrap();
+
+        let done = |view: &ChatView| {
+            !view.busy
+                && view
+                    .messages
+                    .last()
+                    .is_some_and(|last| last.body == "The other one failed.")
+        };
+        let view = eventually(&manager, done).await;
+        // The second ended during the turn about the first, and is told after it.
+        assert_eq!(
+            transcript(&view)[3..],
+            [
+                (ApiRole::Manager, "Started."),
+                (ApiRole::Subagent, "The endpoint is in."),
+                (ApiRole::Tool, "spool done 1"),
+                (ApiRole::Manager, "The endpoint is in."),
+                (ApiRole::Subagent, ""),
+                (ApiRole::Manager, "The other one failed."),
+            ]
+        );
+        assert_eq!(
+            view.messages[7].subagent.as_ref().unwrap().status,
+            SubagentStatus::Failed
+        );
+        // Nothing else says where the turns nobody asked for start.
+        let starts: Vec<_> = view
+            .messages
+            .iter()
+            .map(|message| message.starts_turn)
+            .collect();
+        assert_eq!(
+            starts,
+            [false, false, false, false, false, true, false, false, true]
+        );
+        assert_eq!(
+            unread(&rig.managers, scope).await,
+            Some(ApiUnread::Finished)
+        );
+
+        // The root manager hears how each turn ended that came of what it asked for,
+        // and nothing of the other task's.
+        eventually(&other, done).await;
+        let reported = |view: &ChatView| -> Vec<(Option<i64>, String)> {
+            let peers = view
+                .messages
+                .iter()
+                .filter(|message| message.role == ApiRole::Peer);
+            peers
+                .map(|message| (message.from_task, message.body.clone()))
+                .collect()
+        };
+        let heard = eventually(&root, |view| reported(view).len() == 3).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let from = Some(export.id.0);
+        assert_eq!(
+            reported(&heard),
+            [
+                (from, "Started.".into()),
+                (from, "The endpoint is in.".into()),
+                (from, "The other one failed.".into()),
+            ]
+        );
+        assert_eq!(reported(&root.view().await.unwrap()).len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_turn_nobody_asked_for_never_leaves_the_manager_stuck() {
+        let rig = managers_running(FAKE_CLAUDE).await;
+        let manager = rig.managers.get(Scope::Root).await.unwrap();
+        let said = |view: &ChatView, text: &str| {
+            view.messages.last().is_some_and(|last| last.body == text)
+        };
+
+        // An empty turn leaves nothing behind: no message and nothing to read.
+        manager.say("reply, then nothing".into()).await.unwrap();
+        eventually(&manager, |view| !view.busy && said(view, "Soon.")).await;
+        rig.managers.seen(Scope::Root).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        let view = manager.view().await.unwrap();
+        assert!(!view.busy);
+        assert_eq!(view.messages.len(), 2);
+        assert_eq!(unread(&rig.managers, Scope::Root).await, None);
+
+        // A reply without the start of a turn is kept like any other.
+        manager.say("reply, then go on".into()).await.unwrap();
+        let view = eventually(&manager, |view| !view.busy && said(view, "One more thing.")).await;
+        assert_eq!(view.messages.len(), 5);
+
+        // A turn that never ends can be stopped, like one that was asked for.
+        manager.say("reply, then hang".into()).await.unwrap();
+        eventually(&manager, |view| !view.busy && said(view, "Soon.")).await;
+        eventually(&manager, |view| view.busy).await;
+        assert_eq!(manager.say("hello".into()).await, Err(Refusal::Busy));
+        manager.stop().await.unwrap();
+        eventually(&manager, |view| !view.busy).await;
+        manager.say("hello".into()).await.unwrap();
+        eventually(&manager, |view| !view.busy && said(view, "On it.")).await;
     }
 
     #[tokio::test]
@@ -2289,9 +2614,17 @@ mod tests {
 
         // An ended subagent keeps its item, which is no longer being worked on.
         manager.say("wrap up the items".into()).await.unwrap();
-        let view = eventually(&manager, |view| !view.busy && view.messages.len() == 7).await;
+        let view = eventually(&manager, |view| !view.busy && view.messages.len() == 9).await;
         assert_eq!(items(&view), [Some(1), Some(2), None]);
         assert_eq!(view.subagents[2].status, SubagentStatus::Running);
+        // They ended in the background of a turn, so their ends come after it, each
+        // with its item.
+        assert_eq!(view.messages[6].body, "Two are done.");
+        let ended: Vec<_> = view.messages[7..]
+            .iter()
+            .map(|message| message.subagent.as_ref().unwrap().item_id)
+            .collect();
+        assert_eq!(ended, [Some(1), Some(2)]);
         assert!(rig.managers.statuses().await.unwrap()[0].items.is_empty());
     }
 

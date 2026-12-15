@@ -10,6 +10,7 @@ use std::collections::VecDeque;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use spool_api::chat::{StepView, SubagentStatus, SubagentView, ToolCall};
+use spool_core::chat::SubagentEnd;
 use spool_core::items::ItemId;
 
 use super::agent::{Part, SubagentNews, SubagentUsage, Tool, ToolResult};
@@ -18,6 +19,9 @@ use super::shortened;
 const STEPS: usize = 5;
 const STEP_OUTPUT_LENGTH: usize = 2_000;
 const MESSAGE_LENGTH: usize = 1_000;
+// What a subagent last wrote is its report to the manager, which can be a long one; the
+// conversation keeps the beginning.
+const REPORT_LENGTH: usize = 20_000;
 /// How long a subagent that ended is still listed, unless a message to the manager
 /// clears it before. The app shows it for less, except while the user is reading it.
 const LINGER: TimeDelta = TimeDelta::minutes(5);
@@ -53,6 +57,23 @@ struct Subagent {
     tool_uses: u64,
     steps: VecDeque<Step>,
     last_message: Option<String>,
+    /// Whether the call that started it has returned while it ran: the manager no longer
+    /// waits for it, so it works in the background.
+    detached: bool,
+}
+
+/// How a subagent ended, for the conversation to record.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Outcome {
+    pub(super) id: String,
+    pub(super) description: String,
+    pub(super) item: Option<ItemId>,
+    pub(super) end: SubagentEnd,
+    /// The last thing it wrote, which is what it tells the manager; empty if nothing.
+    pub(super) report: String,
+    /// Whether it ended in the background, which the manager's agent reacts to with a
+    /// turn of its own once it is idle.
+    pub(super) background: bool,
 }
 
 /// How a subagent is known to work on an item.
@@ -102,6 +123,7 @@ impl Subagents {
                     tool_uses: 0,
                     steps: VecDeque::new(),
                     last_message: None,
+                    detached: false,
                 });
                 Change::Status
             }
@@ -113,15 +135,45 @@ impl Subagents {
                 None => Change::None,
             },
             SubagentNews::Ended { id, status, usage } => match self.find(&id) {
-                Some(subagent) => {
+                // One that already ended, as when its agent was let go of, ends once.
+                Some(subagent) if subagent.status == SubagentStatus::Running => {
                     if let Some(usage) = usage {
                         subagent.count(usage);
                     }
                     subagent.end(status, now);
                     Change::Status
                 }
-                None => Change::None,
+                _ => Change::None,
             },
+        }
+    }
+
+    /// How the subagent `id` ended, if it is known and has.
+    pub(super) fn outcome(&self, id: &str) -> Option<Outcome> {
+        let subagent = self.list.iter().find(|subagent| subagent.task_id == id)?;
+        let end = match subagent.status {
+            SubagentStatus::Running => return None,
+            SubagentStatus::Finished => SubagentEnd::Finished,
+            SubagentStatus::Failed => SubagentEnd::Failed,
+            SubagentStatus::Stopped => SubagentEnd::Stopped,
+        };
+        Some(Outcome {
+            id: subagent.task_id.clone(),
+            description: subagent.description.clone(),
+            item: subagent.item(),
+            end,
+            report: subagent.last_message.clone().unwrap_or_default(),
+            background: subagent.detached,
+        })
+    }
+
+    /// The manager's tool call `call` returned. A subagent it started that still runs
+    /// goes on in the background.
+    pub(super) fn call_returned(&mut self, call: &str) {
+        if let Some(subagent) = self.started_by(call)
+            && subagent.status == SubagentStatus::Running
+        {
+            subagent.detached = true;
         }
     }
 
@@ -240,7 +292,7 @@ impl Subagent {
     }
 
     fn say(&mut self, text: String) {
-        self.last_message = Some(shortened(text, MESSAGE_LENGTH));
+        self.last_message = Some(shortened(text, REPORT_LENGTH));
     }
 
     fn count(&mut self, usage: SubagentUsage) {
@@ -264,7 +316,10 @@ impl Subagent {
             tokens: self.tokens,
             tool_uses: self.tool_uses,
             steps: self.steps.iter().map(Step::view).collect(),
-            last_message: self.last_message.clone(),
+            last_message: self
+                .last_message
+                .clone()
+                .map(|message| shortened(message, MESSAGE_LENGTH)),
         }
     }
 }
@@ -505,6 +560,43 @@ mod tests {
         assert_eq!(views[0].id, "a4");
         subagents.forget_ended();
         assert!(subagents.views(later).is_empty());
+    }
+
+    #[test]
+    fn an_outcome_tells_how_a_subagent_ended_and_what_it_last_said() {
+        let now = Utc::now();
+        let mut subagents = Subagents::default();
+        subagents.heard(started("a1"), Some(ItemId(4)), now);
+        subagents.heard(started("a2"), None, now);
+        assert_eq!(subagents.outcome("a1"), None);
+        assert_eq!(subagents.outcome("b1"), None);
+
+        let long = "x".repeat(MESSAGE_LENGTH + 10);
+        subagents.said("call-a1", vec![Part::Text("Looking.".into())], None);
+        subagents.said("call-a1", vec![Part::Text(long.clone())], None);
+        // The call of a2 returns while it runs; that of a1 only once it has ended.
+        subagents.call_returned("call-a2");
+        subagents.heard(ended("a1", SubagentStatus::Finished), None, now);
+        subagents.call_returned("call-a1");
+        subagents.heard(ended("a2", SubagentStatus::Failed), None, now);
+
+        let first = subagents.outcome("a1").unwrap();
+        assert_eq!(first.description, "Look around");
+        assert_eq!(first.item, Some(ItemId(4)));
+        assert_eq!(first.end, SubagentEnd::Finished);
+        assert_eq!(first.report, long);
+        assert!(!first.background);
+        let shown = subagents.views(now)[0].last_message.clone().unwrap();
+        assert_eq!(shown.chars().count(), MESSAGE_LENGTH + 1);
+        let second = subagents.outcome("a2").unwrap();
+        assert_eq!((second.report.as_str(), second.background), ("", true));
+
+        // A second end of the same subagent is not one.
+        assert_eq!(
+            subagents.heard(ended("a1", SubagentStatus::Stopped), None, now),
+            Change::None
+        );
+        assert_eq!(subagents.outcome("a1").unwrap().end, SubagentEnd::Finished);
     }
 
     #[test]

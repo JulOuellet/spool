@@ -5,9 +5,11 @@
   // item of the board names it; a click on the name shows the item.
   import type { Subagent } from './api'
   import { findItem, itemId, taskColor, ui } from './board.svelte'
+  import { described, itemLabel } from './subagent'
   import ToolCall from './ToolCall.svelte'
 
-  let { subagents }: { subagents: Subagent[] } = $props()
+  // `hues` has the colour of each subagent the conversation names, by its id.
+  let { subagents, hues }: { subagents: Subagent[]; hues: Map<string, string> } = $props()
 
   // How long a box stays once its subagent ended.
   const LINGER_MS = 20_000
@@ -45,20 +47,6 @@
     return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, '0')}m`
   }
 
-  // Managers start a description with the item's id (`#12 Add the endpoint`), which the
-  // item's own label already shows.
-  function described(subagent: Subagent): string {
-    const [id, rest] = subagent.description.match(/^\s*#(\d+)\b[\s:.-]*(.+)/)?.slice(1) ?? []
-    return rest && Number(id) === subagent.item_id ? rest : subagent.description
-  }
-
-  // The item's id and its title, unless the description says the same.
-  function label(subagent: Subagent): string {
-    const title = findItem(itemId(subagent.item_id!))?.title
-    const same = title?.toLowerCase() === described(subagent).toLowerCase()
-    return title && !same ? `#${subagent.item_id} ${title}` : `#${subagent.item_id}`
-  }
-
   const tokens = (count: number) =>
     count < 1000 ? `${count} tokens` : `${(count / 1000).toFixed(1)}k tokens`
 </script>
@@ -68,7 +56,10 @@
     {#each shown as subagent (subagent.id)}
       {@const expanded = open.includes(subagent.id)}
       {@const earlier = subagent.tool_uses - subagent.steps.length}
-      <div class="subagent {subagent.status}">
+      <div
+        class="subagent {subagent.status}"
+        style:--subagent={hues.get(subagent.id) ?? 'var(--border)'}
+      >
         <div class="summary">
           <button
             class="toggle"
@@ -77,17 +68,18 @@
             onclick={() => toggle(subagent.id)}
           >
             <span class="dot"></span>
-            <span class="description">{described(subagent)}</span>
+            <span class="description">{described(subagent.description, subagent.item_id)}</span>
           </button>
           {#if subagent.item_id !== null}
             {@const id = itemId(subagent.item_id)}
+            {@const label = itemLabel(subagent.description, subagent.item_id)}
             <button
               class="item"
               style:--task={taskColor(findItem(id)?.taskId ?? null)}
-              title="Show {label(subagent)} on the board"
+              title="Show {label} on the board"
               onclick={() => (ui.reveal = id)}
             >
-              {label(subagent)}
+              {label}
             </button>
           {/if}
           {#if subagent.status !== 'running'}<span class="status">{subagent.status}</span>{/if}
@@ -132,6 +124,8 @@
     font-size: 13px;
     background: var(--surface);
     border: 1px solid var(--border);
+    /* The colour the subagent also has in the conversation. */
+    border-left: 2px solid var(--subagent);
     border-radius: 10px;
   }
 

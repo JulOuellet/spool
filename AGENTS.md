@@ -64,7 +64,9 @@ root manager for the whole board and one manager per task; a chat's scope is
   instruction in the task's conversation as a `peer` message; when that turn
   ends, however it ends, the outcome is put in the root manager's conversation
   as a `peer` message naming the task (`from_task`). Turns the user started are
-  not reported. What a manager hears from another one waits while it is busy;
+  not reported. A turn that Claude Code starts by itself is reported when it reacts
+  to the end of a subagent that was started in a reported turn (see "Turns nobody
+  asked for" below). What a manager hears from another one waits while it is busy;
   what the user types is refused then. `spool chat [task]` prints the end of a
   conversation. spoold sets `SPOOL_MANAGER` (`root` or the task id) for its
   managers, and `spool tell` only runs for `root`. Subagents inherit it, which
@@ -107,7 +109,8 @@ root manager for the whole board and one manager per task; a chat's scope is
   arrives, its output (cut to 20 000 characters), matched by Claude Code's id for
   the call. A message that came through the queue is a `user` row with `from_queue`
   set; the API gives it a role of its own, `queue`, which the chat shows labelled
-  "Queue".
+  "Queue". The end of a subagent is told the same way: a `peer` row with `subagent_end`
+  set, which the API gives the role `subagent` (see "Subagent ends" below).
 - The user can attach images to a message by pasting them into the chat input or
   dropping them on the chat; a message may be images alone. They are sent in
   `POST /chat/messages` as base64 (`images`), stored as blobs in `chat_images`, which
@@ -192,7 +195,7 @@ root manager for the whole board and one manager per task; a chat's scope is
     conversation (Clear, a changed folder) has none.
   - The worker sets it at the end of every turn (`mark` in `manager.rs`), whoever
     started the turn: the user, another manager, the queue, or Claude Code itself after
-    a background subagent. A turn that ended in an error, a crash of Claude Code or a
+    a background subagent (unless the manager said nothing in it). A turn that ended in an error, a crash of Claude Code or a
     Claude Code that could not start is `failed`. A turn the user stopped leaves no
     mark. It is set before the manager shows as idle.
   - spoold cannot know which chat is in front of the user, so the app says so:
@@ -210,9 +213,9 @@ root manager for the whole board and one manager per task; a chat's scope is
 - Subagents (`spoold/src/manager/subagents.rs`, `Subagents.svelte`): each one the manager
   starts with Claude Code's `Agent` tool is a box above the chat input, with its
   description, running time, token count and, when opened, its latest steps. They live
-  in the manager's in-memory state and come with `GET /chat` (`subagents`); nothing of
-  them is stored, so a restart of spoold, a crash of Claude Code or Clear leaves none
-  running. What Claude Code (2.1.337) writes, which is all spoold relies on and which
+  in the manager's in-memory state and come with `GET /chat` (`subagents`); only how
+  each ended is stored, so a restart of spoold, a crash of Claude Code or Clear leaves
+  none running. What Claude Code (2.1.337) writes, which is all spoold relies on and which
   the adapter turns into events for the list in `subagents.rs`:
   - `system` lines with a `subtype`: `task_started` (`task_id`, `tool_use_id` of the
     `Agent` call, `description`, `task_type`: `local_agent` for a subagent, `local_bash`
@@ -227,6 +230,8 @@ root manager for the whole board and one manager per task; a chat's scope is
     (`run_in_background`, which Claude Code may choose by itself) returns "Async agent
     launched" at once and outlives the turn; when it ends, Claude Code starts a turn of
     its own for the manager to react. So only `task_notification` says a subagent ended.
+    With two in the background, the second ended during the turn about the first, and
+    Claude Code then wrote an empty turn, the turn about the second, and an empty turn.
   - An interrupt (`POST /chat/stop`) stops every subagent, background ones too, each with
     a `task_notification` of `stopped`.
   - The token count is Claude Code's `total_tokens`: the size of the subagent's latest
@@ -250,6 +255,57 @@ root manager for the whole board and one manager per task; a chat's scope is
   or an end at once. The app counts running times itself, from `started_at`. An ended
   box leaves 20 seconds after the end unless it is open, and at the next message to the
   manager; spoold forgets it after five minutes.
+- Subagent ends: when a subagent ends, the worker stores a message in the conversation
+  (`record_end` in `manager.rs`, `append_subagent_end` in core): the API role `subagent`,
+  with `subagent` (its id, description, linked item and `finished`, `failed` or
+  `stopped`) and, as the body, its report. The report is the last thing the subagent
+  wrote, which with Claude Code 2.1.337 is its `SubagentHandback` message (cut to 20 000
+  characters; it may be empty). The stored row is a `peer` row with `subagent_end`,
+  `subagent_id`, `subagent_description` and `subagent_item_id` (migration 0018).
+  - Where it goes: a subagent the manager waits for (its `Agent` call has not returned)
+    is recorded at once, so inside the turn, after the call and before what the manager
+    says next. One that runs in the background (its call returned while it ran,
+    `call_returned` in `subagents.rs`) is recorded at once when the manager is idle, and
+    else when the turn in progress ends: Claude Code reacts to it only then, with a turn
+    of its own, so the end sits right above the reply it gets. Seen with 2.1.337 for a
+    turn without tool calls; whether a notification can reach a turn that is still
+    using tools is not known.
+  - The user pressing Stop stops every subagent; those ends are not recorded (the boxes
+    say `stopped`). Neither are the ends that come of Claude Code exiting or of Clear. A
+    subagent that was stopped otherwise is recorded as `stopped`.
+  - The tool message of the `Agent` call that started a subagent names it
+    (`started_subagent` in the API, `subagent_id` on the row, set when `task_started`
+    arrives).
+  - In the app (`SubagentEnd.svelte`): a labelled entry, "Subagent finished" (or failed,
+    stopped) with the description and the item as in the box, and the report, rendered
+    as markdown, closed until asked for. Each subagent of a conversation has a colour
+    (`subagentHues` in `subagent.ts`: the task colours in turn, in the order the
+    subagents appear in the conversation), shown on its box, on its end and on the label
+    of the call that started it. A box of a subagent the conversation does not name has
+    none.
+  - `spool chat` prints `subagent finished (<description>): <report>`.
+- Turns nobody asked for: Claude Code starts a turn by itself when a task in the
+  background has ended (a subagent, a shell command), without a `user` line. Every turn
+  starts with a `system` line of subtype `init`, which the adapter passes on as
+  `Event::TurnStarted`; one that arrives while the manager is idle is such a turn. The
+  worker then marks the manager busy, so typing is refused and Stop works as in any turn,
+  and the turn ends like any other (`OwnTurn` in `manager.rs`).
+  - Claude Code 2.1.337 also writes empty ones (`init`, then a `result` with no text):
+    a turn in which the manager said nothing leaves no unread mark and no report.
+  - The first message of such a turn is stored with `starts_turn`, since no message of
+    anyone's says that a turn starts there.
+  - Reports to the root manager: a subagent started in a turn the root manager asked for
+    is remembered (`owed`); when its end is recorded and it ran in the background, the
+    next turn Claude Code starts is reported like the turn that started it. Which
+    turn reacts to which end is not said by Claude Code: it is taken to be the next one
+    it starts, so a message that gets in between shifts the report to a later turn.
+  - Lines of a turn that arrive without an `init` are stored as before and leave the
+    manager idle. An `init` that no `result` follows leaves it busy until Stop.
+- Replies in the app (`entries` in `Chat.svelte`): what the manager says and does in one
+  go is one reply. A reply starts after a message of someone else (the user, another
+  manager, the queue, a subagent's end) and at a message with `starts_turn`; its first
+  entry is headed by its time, small, and by a line across when the reply above is the
+  manager's too. The time of a user message and of a subagent's end is in its tooltip.
 - A working manager emits events many times a second, so the app keeps its reloads cheap:
   they are coalesced (`coalesce.ts`), messages already shown keep their objects and their
   rendered markdown, the draft is redrawn at most every 100 ms, and a board reload that

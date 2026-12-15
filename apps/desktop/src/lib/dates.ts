@@ -39,3 +39,11 @@ export function startOfWeek(day: string): string {
   const weekday = new Date(toUtc(day)).getUTCDay()
   return addDays(day, -((weekday + 6) % 7))
 }
+
+// A moment (ISO text with a time) as the time of day, with the day when it is not today.
+export function formatTime(moment: string): string {
+  const date = new Date(moment)
+  const time = date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+  if (date.toDateString() === new Date().toDateString()) return time
+  return `${date.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}, ${time}`
+}
