@@ -12,6 +12,7 @@
     stop,
     type ChatSize,
   } from './chat.svelte'
+  import { Follow } from './follow.svelte'
   import { draft, imagesOf, setImages, setText, textOf } from './drafts.svelte'
   import { forget, recall, recalled } from './history.svelte'
   import {
@@ -71,7 +72,7 @@
     return entries
   })
 
-  let log = $state<HTMLElement>()
+  const follow = new Follow()
   let menu = $state<SlashMenu>()
 
   // An emptied input, which is also what sending leaves, ends a walk through the history.
@@ -79,16 +80,13 @@
     if (draft.text === '') forget()
   })
 
-  // Also called when an image has loaded, which is when its height is known.
-  const scrollDown = () => log?.scrollTo({ top: log.scrollHeight })
-
-  // Keeps the newest message in view.
+  // The newest message is kept in view while the user is at the end of the log.
   $effect(() => {
     chat.messages.length
     chat.draft
     chat.approval
     chat.busy
-    tick().then(scrollDown)
+    tick().then(follow.arrived)
   })
 
   // The images that go with the next message, as data URLs, and why one was turned away.
@@ -113,6 +111,7 @@
   $effect(() => {
     if (chat.task === shown) return
     shown = chat.task
+    follow.toEnd()
     forget()
     refusal = ''
     input?.focus()
@@ -215,6 +214,7 @@
     draft.text = ''
     draft.images = []
     refusal = ''
+    follow.toEnd()
     // A data URL is `data:<type>;base64,<data>`.
     const sent = await say(
       body,
@@ -343,7 +343,7 @@
       {/key}
     {:else}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-    <div class="log" bind:this={log} {onclick}>
+    <div class="log" use:follow.watch {onclick}>
       {#each entries as entry (entry.id)}
         {#if 'steps' in entry}
           <div class="steps">
@@ -377,7 +377,7 @@
         {:else}
           <div class="message user">
             {#each entry.message.images as id (id)}
-              <img src={imageUrl(id)} alt="Attached to this message" onload={scrollDown} />
+              <img src={imageUrl(id)} alt="Attached to this message" onload={follow.keep} />
             {/each}
             {#if entry.message.body}<div class="text">{entry.message.body}</div>{/if}
           </div>
@@ -417,6 +417,19 @@
         <div class="error" role="alert">{chat.error}</div>
       {/if}
     </div>
+
+    {#if !follow.following}
+      <div class="jump">
+        <button
+          class:missed={follow.missed}
+          onclick={follow.toEnd}
+          title={follow.missed ? 'Jump to what is new' : 'Jump to the end'}
+          aria-label="Jump to the end of the conversation"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5.5 12.5 12 19l6.5-6.5" /></svg>
+        </button>
+      </div>
+    {/if}
 
     <Subagents subagents={chat.subagents} />
 
@@ -729,6 +742,47 @@
     overflow-y: auto;
   }
 
+  /* Takes no room: its button lies over the end of the log. */
+  .jump {
+    position: relative;
+    display: flex;
+    justify-content: center;
+    align-items: flex-end;
+    height: 0;
+  }
+
+  .jump button {
+    position: relative;
+    width: 30px;
+    height: 30px;
+    margin-bottom: 0.6rem;
+    padding: 0;
+    display: grid;
+    place-items: center;
+    color: var(--text);
+    background: var(--raised);
+    border: 1px solid var(--border);
+    border-radius: 50%;
+    box-shadow: 0 2px 8px rgb(0 0 0 / 0.35);
+    animation: arrive 0.2s ease-out;
+  }
+
+  .jump button:hover {
+    border-color: var(--muted);
+  }
+
+  .jump button.missed::after {
+    content: '';
+    position: absolute;
+    top: -2px;
+    right: -2px;
+    width: 9px;
+    height: 9px;
+    background: var(--accent);
+    border: 2px solid var(--surface);
+    border-radius: 50%;
+  }
+
   .message {
     max-width: 92%;
     line-height: 1.45;
@@ -1000,7 +1054,8 @@
     margin-top: 0.3rem;
   }
 
-  .bar svg {
+  .bar svg,
+  .jump svg {
     display: block;
     width: 16px;
     height: 16px;
@@ -1119,6 +1174,7 @@
     .steps,
     .approval,
     .thumb,
+    .jump button,
     .send.stop {
       animation: none;
     }
