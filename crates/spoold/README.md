@@ -37,8 +37,9 @@ only.
 | `routes/` | One file per area: `items`, `requests` (the queue), `tasks`, `chat`, `terminal`, `settings`, `usage` |
 | `events.rs` | The event stream |
 | `manager.rs`, `manager/subagents.rs` | The managers and what is known of their subagents |
+| `manager/agent.rs`, `manager/agent/claude*` | What a manager asks of its agent and hears from it, and Claude Code as that agent |
 | `terminal.rs` | Shells in pseudo-terminals |
-| `usage.rs` | The Claude plan's limits, read from Claude Code |
+| `usage.rs` | The Claude plan's limits, as the managers' agent last gave them |
 | `error.rs` | `ApiError`, and core errors mapped to HTTP status codes |
 | `manager_prompt*.md`, `manager_notes.md` | The managers' instructions, and the first content of the root manager's `CLAUDE.md` |
 

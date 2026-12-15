@@ -71,6 +71,18 @@ root manager for the whole board and one manager per task; a chat's scope is
   is how what they raise in the queue is credited to their task's manager.
 - Workers never call each other: a task manager's worker sends a `Report` over
   a channel, and `Managers::pass_on` hands it to the root manager.
+- The seam between a manager and its agent is `spoold/src/manager/agent.rs`. The
+  worker in `manager.rs` holds the orchestration (the busy flag, what waits, reports,
+  unread marks, storing messages, approvals, the shared state) and knows its agent only
+  as `Agent`: it starts it with a `Launch`, asks it with an `Ask` (a turn, an answer
+  to an approval, an interrupt, the offer, the model, the context, the plan's limits)
+  and handles each `Event` it gives (a delta, a message, tool results, an approval, the
+  turn's end, news of subagents, the model, the context, the limits). Everything that
+  knows Claude Code is the adapter under it, which nothing else can name:
+  `manager/agent/claude.rs` (the process, its flags, the requests still to be answered
+  and the translation both ways), `claude/protocol.rs` (the shapes of its lines) and
+  `claude/usage.rs` (the plan's limits as it gives them). `Agent` is an alias of the
+  adapter for now; with a second one it becomes an enum of them.
 - spoold starts `claude` in its streaming JSON mode (one JSON document per line
   on stdin and stdout) when a manager is first sent a message. The root manager
   runs in the `manager` folder next to the database (or `SPOOL_MANAGER_DIR`); a
@@ -100,7 +112,7 @@ root manager for the whole board and one manager per task; a chat's scope is
   dropping them on the chat; a message may be images alone. They are sent in
   `POST /chat/messages` as base64 (`images`), stored as blobs in `chat_images`, which
   go with their message, and passed to Claude Code as `image` blocks next to the text
-  (`content` in `manager.rs`). `GET /chat` lists only their ids; the app shows each
+  (`content` in `manager/agent/claude.rs`). `GET /chat` lists only their ids; the app shows each
   from `GET /chat/images/{id}`. Rules, in `spool-core/src/chat.rs`: PNG, JPEG, GIF or
   WebP, told by the file's first bytes rather than declared; at most 5 MiB each and 6
   per message. That route alone accepts a request body larger than axum's 2 MiB.
@@ -164,8 +176,9 @@ root manager for the whole board and one manager per task; a chat's scope is
   conversation or a restart of spoold, since the choice is stored). There is no way yet to
   undo a choice, that is to go back to whatever Claude Code would pick by itself.
 - Requests to Claude Code (`control_request` lines) are answered by `control_response`
-  lines carrying the same `request_id`; the worker keeps what it is waiting for in
-  `pending`, and a route that needs the answer waits on a `oneshot` channel.
+  lines carrying the same `request_id`; the adapter keeps what it is waiting for in
+  `pending` and turns the answer into an event, and a route that needs the answer waits
+  on a `oneshot` channel, which the worker answers.
 - `GET /chat/status` lists what each started manager is doing (busy, asking),
   for the markers in the app. There, busy also covers a manager whose turn is over but
   which has a subagent running; `busy` in `GET /chat` is the turn alone, so the user can
@@ -199,7 +212,8 @@ root manager for the whole board and one manager per task; a chat's scope is
   description, running time, token count and, when opened, its latest steps. They live
   in the manager's in-memory state and come with `GET /chat` (`subagents`); nothing of
   them is stored, so a restart of spoold, a crash of Claude Code or Clear leaves none
-  running. What Claude Code (2.1.337) writes, which is all spoold relies on:
+  running. What Claude Code (2.1.337) writes, which is all spoold relies on and which
+  the adapter turns into events for the list in `subagents.rs`:
   - `system` lines with a `subtype`: `task_started` (`task_id`, `tool_use_id` of the
     `Agent` call, `description`, `task_type`: `local_agent` for a subagent, `local_bash`
     for a background shell command, which is ignored), `task_progress` at each tool use
@@ -280,7 +294,9 @@ five hours, the week, a week's limit on one model), the percentage used, when it
 and whether it is reached. The plan belongs to the account, so there is one set of
 figures for the whole board, whichever manager's Claude Code they came from. They are
 rows of `plan_limits` (`spool-core/src/usage.rs`), kept by `PlanUsage` in
-`spoold/src/usage.rs`, so they are shown after a restart of spoold.
+`spoold/src/usage.rs`, so they are shown after a restart of spoold. `PlanUsage` is handed
+limits; reading them from what Claude Code writes is the adapter's
+(`spoold/src/manager/agent/claude/usage.rs`).
 
 - Claude Code (2.1.337) gives them in two ways, which is all spoold relies on:
   - Its answer to a `get_usage` control request, which its schema calls experimental.
