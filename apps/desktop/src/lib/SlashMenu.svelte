@@ -2,7 +2,7 @@
   // The list above the chat input while it holds a slash command: the commands of the
   // manager's Claude Code, then, after a command that offers a choice, what to choose from.
   import { api, type CommandView, type CommandsView } from './api'
-  import { chat, newConversation, say, setModel } from './chat.svelte'
+  import { chat, newConversation, say, setEffort, setModel } from './chat.svelte'
 
   // `quiet`: the text is a prompt recalled from the history, not a command being typed.
   let { text = $bindable(), quiet = false }: { text: string; quiet?: boolean } = $props()
@@ -50,6 +50,22 @@
     )
   })
 
+  // The commands answered by a request of their own to spoold, with what was picked here,
+  // rather than sent as a message.
+  const PICKED = ['model', 'effort']
+  // Claude Code's word for the level it picks for the model by itself.
+  const OWN_LEVEL = 'auto'
+
+  // The reasoning levels of the model the manager runs on. For a model that works at a
+  // level but is not among those Claude Code lists, they are the most any model has:
+  // spoold refuses the ones it lacks.
+  const levels = $derived.by(() => {
+    const models = offer?.models ?? []
+    const own = models.find(({ value, resolved }) => chat.model === (resolved ?? value))
+    if (own || !chat.effort) return own?.efforts ?? []
+    return models.reduce<string[]>((most, { efforts }) => (efforts.length > most.length ? efforts : most), [])
+  })
+
   // The entries `query` matches, those that start with it first.
   function ranked<T>(entries: T[], query: string, names: (entry: T) => string[]): T[] {
     const wanted = query.toLowerCase()
@@ -66,7 +82,7 @@
     if (command.name === 'clear') {
       newConversation()
       text = ''
-    } else if (command.name === 'model' || command.argument_hint) {
+    } else if (PICKED.includes(command.name) || command.argument_hint) {
       text = `/${command.name} `
     } else {
       say(`/${command.name}`)
@@ -107,6 +123,21 @@
         },
       }))
     }
+    // Nor is the reasoning level, whose choices are those of the model.
+    if (name === 'effort') {
+      if (levels.length === 0) return []
+      return ranked([...levels, OWN_LEVEL], argument, (level) => [level]).map((level) => ({
+        label: level,
+        hint: '',
+        detail: level === OWN_LEVEL ? "The model's own level" : '',
+        current: level === chat.effort,
+        completion: `/effort ${level}`,
+        pick: () => {
+          setEffort(level === OWN_LEVEL ? null : level)
+          text = ''
+        },
+      }))
+    }
     return ranked(command.choices, argument, (choice) => [choice]).map((choice) => ({
       label: choice,
       hint: '',
@@ -123,6 +154,9 @@
   // Shown in place of the rows: why there are none yet, or what the command takes.
   const note = $derived.by(() => {
     if (!offer) return failure || 'Asking the manager for its commands…'
+    if (command?.name === 'effort') {
+      return levels.length ? '' : 'This model has no reasoning levels to choose from.'
+    }
     if (!command?.argument_hint || command.name === 'model' || command.choices.length) return ''
     return `/${command.name} ${command.argument_hint}`
   })

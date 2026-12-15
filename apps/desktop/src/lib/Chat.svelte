@@ -221,6 +221,12 @@
     input?.focus()
   }
 
+  // Opens the slash menu on the reasoning levels of the model.
+  function chooseEffort() {
+    draft.text = '/effort '
+    input?.focus()
+  }
+
   async function submit() {
     const body = draft.text.trim()
     const images = attached
@@ -523,9 +529,20 @@
               class="tool model-choice"
               onclick={chooseModel}
               disabled={chat.busy}
-              title="The model this manager runs on; click to change it"
+              title="The model this manager runs on, {chat.model}; click to change it"
             >
               {chat.model}
+            </button>
+          {/if}
+          {#if chat.effort}
+            <button
+              type="button"
+              class="tool effort-choice"
+              onclick={chooseEffort}
+              disabled={chat.busy}
+              title="The reasoning level this manager works at; click to change it"
+            >
+              {chat.effort}
             </button>
           {/if}
           {#if chat.context}
@@ -1131,9 +1148,22 @@
     border-color: transparent;
   }
 
-  .model-choice {
+  .model-choice,
+  .effort-choice {
     padding: 0.15rem 0.5rem;
     font-size: 12px;
+    white-space: nowrap;
+  }
+
+  /* The model's name gives way first in a narrow panel. */
+  .model-choice {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .effort-choice {
+    flex-shrink: 0;
   }
 
   .context {

@@ -5,7 +5,8 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use spool_api::chat::{
-    AnswerApproval, ChatScope, ChatView, CommandsView, ManagerStatus, SendMessage, SetModel,
+    AnswerApproval, ChatScope, ChatView, CommandsView, ManagerStatus, SendMessage, SetEffort,
+    SetModel,
 };
 use spool_core::chat::{ChatService, ImageId, MAX_IMAGE_BYTES, MAX_IMAGES, NewImage, Scope};
 use spool_core::tasks::TaskService;
@@ -35,6 +36,7 @@ pub fn router() -> Router<AppState> {
         .route("/chat/conversations", post(new_conversation))
         .route("/chat/commands", get(commands))
         .route("/chat/model", post(set_model))
+        .route("/chat/effort", post(set_effort))
 }
 
 // Kept apart to be left out of the layer that announces a change of the board: seeing a
@@ -60,6 +62,17 @@ async fn set_model(
 ) -> Result<StatusCode, ApiError> {
     let manager = manager(&state.managers, &state.tasks, scope).await?;
     manager.set_model(body.model).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// Done when it answers: Claude Code works at the level by then.
+async fn set_effort(
+    State(state): State<AppState>,
+    Query(scope): Query<ChatScope>,
+    Json(body): Json<SetEffort>,
+) -> Result<StatusCode, ApiError> {
+    let manager = manager(&state.managers, &state.tasks, scope).await?;
+    manager.set_effort(body.effort).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

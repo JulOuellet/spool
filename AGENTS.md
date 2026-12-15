@@ -77,9 +77,11 @@ root manager for the whole board and one manager per task; a chat's scope is
   worker in `manager.rs` holds the orchestration (the busy flag, what waits, reports,
   unread marks, storing messages, approvals, the shared state) and knows its agent only
   as `Agent`: it starts it with a `Launch`, asks it with an `Ask` (a turn, an answer
-  to an approval, an interrupt, the offer, the model, the context, the plan's limits)
+  to an approval, an interrupt, the offer, the model, the reasoning level, the context,
+  the plan's limits)
   and handles each `Event` it gives (a delta, a message, tool results, an approval, the
-  turn's end, news of subagents, the model, the context, the limits). Everything that
+  turn's end, news of subagents, the model, the reasoning level, the context, the
+  limits). Everything that
   knows Claude Code is the adapter under it, which nothing else can name:
   `manager/agent/claude.rs` (the process, its flags, the requests still to be answered
   and the translation both ways), `claude/protocol.rs` (the shapes of its lines) and
@@ -178,6 +180,34 @@ root manager for the whole board and one manager per task; a chat's scope is
   it and asks again each time it starts Claude Code (after a crash, a new
   conversation or a restart of spoold, since the choice is stored). There is no way yet to
   undo a choice, that is to go back to whatever Claude Code would pick by itself.
+- The reasoning level (Claude Code's "effort") is shown in the chat's text box next to the
+  model and chosen the same way: the button opens the slash menu on `/effort`, which lists
+  the levels of the manager's model and `auto`, the model's own level. Like `/model` it is
+  not sent as a message: `POST /chat/effort` (`effort`, or `null` for `auto`). What Claude
+  Code (2.1.337) gives, which is all spoold relies on:
+  - Each model in the `initialize` answer lists its levels (`supportedEffortLevels`, lowest
+    first, among `low`, `medium`, `high`, `xhigh`, `max`; left out for a model without
+    levels). They are an open list of names to spoold, not an enum.
+  - The `get_settings` answer names the level in force (`applied.effort`, `null` for a
+    model without levels). It is the only thing that does: no line of a turn names it. So
+    the level shown is from the last time spoold asked (at each start of Claude Code and
+    after each change of level or model), and a `/effort` typed with an argument the menu
+    does not offer, which goes to Claude Code as a message, is not noticed.
+  - An `apply_flag_settings` request with `settings: { effortLevel }` changes it in the
+    running session, for the next turn (`null` goes back to the model's own level). It is
+    what Claude Code's remote clients send; it merges into the settings given at launch
+    (`--settings`) and leaves the rest of them alone. Its answer is a bare success, also
+    for a level Claude Code does not know (nothing changes) or that the model lacks (the
+    highest level the model has is used). So the adapter sends `get_settings` right after
+    it and answers with the level in force (`Ask::SetEffort`, `Event::EffortSet`), and
+    the worker refuses a level that was not taken and asks again for the choice that
+    stood.
+  - Claude Code keeps the level when the model changes and lowers it to what the new
+    model has. spoold instead drops a choice the new model lacks (`model_changed` in
+    `manager.rs`), which leaves the model's own level.
+  The choice is stored next to the model's (`chosen_effort` in `manager_models`, with
+  `reported_effort` for showing it before Claude Code runs) and asked for again each time
+  Claude Code starts. It is refused while the manager is working.
 - Requests to Claude Code (`control_request` lines) are answered by `control_response`
   lines carrying the same `request_id`; the adapter keeps what it is waiting for in
   `pending` and turns the answer into an event, and a route that needs the answer waits
@@ -322,7 +352,7 @@ root manager for the whole board and one manager per task; a chat's scope is
 - Routes, all taking `?task=<ref or id>` for a task's manager: `GET /chat`,
   `POST /chat/messages`, `POST /chat/approval`, `POST /chat/stop` (interrupt the
   reply in progress), `POST /chat/conversations` (start a new one), `GET /chat/commands`,
-  `POST /chat/model`, `POST /chat/seen`; and `GET /chat/images/{id}`, which takes no task. The `chat_changed` and `chat_delta` events carry
+  `POST /chat/model`, `POST /chat/effort`, `POST /chat/seen`; and `GET /chat/images/{id}`, which takes no task. The `chat_changed` and `chat_delta` events carry
   `task_id` (`null` for the root manager).
 
 ## Terminals
