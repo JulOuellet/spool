@@ -6,8 +6,13 @@
   import type { ToolCall } from './api'
   import { highlight, languageOf } from './highlight'
 
-  let { tool, summary, open = false }: { tool: ToolCall | null; summary: string; open?: boolean } =
-    $props()
+  // `hue` is the colour of the subagent the call started, when it started one.
+  let {
+    tool,
+    summary,
+    open = false,
+    hue,
+  }: { tool: ToolCall | null; summary: string; open?: boolean; hue?: string } = $props()
 
   interface Line {
     sign: '+' | '-' | ' '
@@ -148,7 +153,7 @@
     title={view.hint || view.text}
     onclick={() => (expanded = !expanded)}
   >
-    {#if view.label}<span class="label">{view.label}</span>{/if}
+    {#if view.label}<span class="label" style:color={hue}>{view.label}</span>{/if}
     <span class="text">{view.text}</span>
     {#if view.note}<span class="note">{view.note}</span>{/if}
     {#if failed}<span class="failed">failed</span>{/if}

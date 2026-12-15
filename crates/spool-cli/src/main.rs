@@ -7,7 +7,7 @@ use chrono::NaiveDate;
 use clap::{Parser, Subcommand};
 use reqwest::Url;
 use reqwest::blocking::{Client, RequestBuilder, Response};
-use spool_api::chat::{ChatScope, ChatView, Role, SendMessage};
+use spool_api::chat::{ChatScope, ChatView, MessageView, Role, SendMessage, SubagentStatus};
 use spool_api::items::{
     AddDependency, CreateItem, EditItem, ItemView, SetStatus as SetItemStatus, Status,
 };
@@ -632,6 +632,24 @@ fn task_url(addr: &str, task: &str, action: Option<&str>) -> anyhow::Result<Url>
     Ok(url)
 }
 
+/// How the end of a subagent reads in a printed conversation, such as
+/// `subagent finished (#12 Add the endpoint): It is in.`
+fn subagent_line(message: &MessageView) -> String {
+    let mut line = String::from("subagent");
+    if let Some(subagent) = &message.subagent {
+        let how = match subagent.status {
+            SubagentStatus::Failed => "failed",
+            SubagentStatus::Stopped => "stopped",
+            SubagentStatus::Finished | SubagentStatus::Running => "finished",
+        };
+        line.push_str(&format!(" {how} ({})", subagent.description));
+    }
+    if !message.body.is_empty() {
+        line.push_str(&format!(": {}", message.body));
+    }
+    line
+}
+
 fn print_chat(view: &ChatView, of_task: bool, last: usize) {
     let skipped = view.messages.len().saturating_sub(last);
     if skipped > 0 {
@@ -650,6 +668,7 @@ fn print_chat(view: &ChatView, of_task: bool, last: usize) {
             (Role::Peer, Some(task)) => println!("manager of task {task}: {}\n", message.body),
             (Role::Peer, None) if of_task => println!("main manager: {}\n", message.body),
             (Role::Peer, None) => println!("manager of a deleted task: {}\n", message.body),
+            (Role::Subagent, _) => println!("{}\n", subagent_line(message)),
         }
     }
     if let Some(approval) = &view.approval {

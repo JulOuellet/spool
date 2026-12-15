@@ -65,7 +65,9 @@ export interface ChatMessage {
   // 'tool' is something the manager did; its body is the command. 'peer' is another
   // manager speaking: the main one in a task's chat, a task's one in the main chat.
   // 'queue' is the user speaking through the queue, by handling a request of this manager's.
-  role: 'user' | 'manager' | 'tool' | 'peer' | 'queue'
+  // 'subagent' is the end of one of the manager's subagents; its body is what the subagent
+  // reported, which may be empty.
+  role: 'user' | 'manager' | 'tool' | 'peer' | 'queue' | 'subagent'
   body: string
   // For a peer message, the task whose manager said it; null for the main manager.
   from_task: number | null
@@ -73,7 +75,23 @@ export interface ChatMessage {
   tool: ToolCall | null
   // The images attached to a user message, each shown from `imageUrl`.
   images: number[]
+  // For a subagent message, the subagent that ended.
+  subagent: SubagentEnd | null
+  // For the tool message of a call that started a subagent, that subagent's id.
+  started_subagent: string | null
+  // Whether this is the first thing the manager said or did in a turn nobody asked for,
+  // such as the one Claude Code starts when a subagent in the background has ended.
+  starts_turn: boolean
   created_at: string
+}
+
+export interface SubagentEnd {
+  // The same as the `id` of its `Subagent` while that is listed.
+  id: string
+  description: string
+  // The item it worked on, when spoold could tell and the item still exists.
+  item_id: number | null
+  status: 'finished' | 'failed' | 'stopped'
 }
 
 // What spoold accepts as an attachment; it checks again.

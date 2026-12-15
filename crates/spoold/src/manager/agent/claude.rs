@@ -33,7 +33,7 @@ mod protocol;
 mod usage;
 
 use protocol::{
-    Answer, Block, ContextAnswer, ControlRequest, Delta, Output, StreamEvent, TaskLine, TaskUsage,
+    Answer, Block, ContextAnswer, ControlRequest, Delta, Notice, Output, StreamEvent, TaskUsage,
 };
 
 // `spool` runs without asking, except for deleting a task and changing a setting or a
@@ -258,13 +258,14 @@ impl Exchange {
                 model,
                 commands,
                 terminal_slash_commands,
-                task,
+                notice,
             } => {
-                let news = task.and_then(subagent_news).map(Event::Subagent);
+                let started = matches!(notice, Some(Notice::Init)).then_some(Event::TurnStarted);
+                let news = notice.and_then(subagent_news).map(Event::Subagent);
                 let terminal_only = terminal_slash_commands.map(Event::TerminalOnly);
                 let commands = commands.map(|commands| Event::Commands(offered(commands)));
                 let model = model.map(Event::Model);
-                let events = [news, terminal_only, commands, model];
+                let events = [started, news, terminal_only, commands, model];
                 self.events.extend(events.into_iter().flatten());
             }
             Output::ControlResponse { response } => self.answered(response),
@@ -454,14 +455,14 @@ fn tool_results(content: &Value) -> Vec<ToolResult> {
         .collect()
 }
 
-/// What a `system` line about a task tells of a subagent, if the task is one.
-fn subagent_news(line: TaskLine) -> Option<SubagentNews> {
+/// What a `system` line tells of a subagent, if it is about a task that is one.
+fn subagent_news(notice: Notice) -> Option<SubagentNews> {
     let usage = |usage: TaskUsage| SubagentUsage {
         tokens: usage.total_tokens,
         tool_uses: usage.tool_uses,
     };
-    match line {
-        TaskLine::TaskStarted {
+    match notice {
+        Notice::TaskStarted {
             task_id,
             task_type,
             tool_use_id,
@@ -471,14 +472,14 @@ fn subagent_news(line: TaskLine) -> Option<SubagentNews> {
             call: tool_use_id,
             description,
         }),
-        TaskLine::TaskProgress {
+        Notice::TaskProgress {
             task_id,
             usage: used,
         } => Some(SubagentNews::Progress {
             id: task_id,
             usage: usage(used),
         }),
-        TaskLine::TaskNotification {
+        Notice::TaskNotification {
             task_id,
             status,
             usage: used,
@@ -491,7 +492,7 @@ fn subagent_news(line: TaskLine) -> Option<SubagentNews> {
             },
             usage: used.map(usage),
         }),
-        TaskLine::Other => None,
+        Notice::Init | Notice::Other => None,
     }
 }
 
@@ -789,9 +790,13 @@ mod tests {
         let events = heard(&mut exchange, init);
         assert!(matches!(
             &events[..],
-            [Event::TerminalOnly(names), Event::Model(model)]
+            [Event::TurnStarted, Event::TerminalOnly(names), Event::Model(model)]
                 if names == &["vim"] && model == "claude-test-1"
         ));
+        // Only that line starts a turn.
+        let changed = json!({ "type": "system", "subtype": "commands_changed", "commands": [] });
+        let events = heard(&mut exchange, changed);
+        assert!(matches!(&events[..], [Event::Commands(_)]));
 
         let delta = json!({
             "type": "stream_event",

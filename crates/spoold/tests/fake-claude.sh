@@ -60,6 +60,31 @@ agent_returned() {
     echo '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"'"$1"'","type":"tool_result","content":[{"type":"text","text":"'"$2"'"}],"is_error":'"$3"'}]},"parent_tool_use_id":null,"session_id":"x"}'
 }
 
+# The subagent hands its report $4 to the manager, with the tool call $3.
+agent_reported() {
+    echo '{"type":"assistant","message":{"model":"claude-subagent-1","content":[{"type":"tool_use","id":"'"$3"'","name":"SubagentHandback","input":{"message":"'"$4"'"}}]},"parent_tool_use_id":"'"$2"'","session_id":"x"}'
+    echo '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"'"$3"'","type":"tool_result","content":[{"type":"text","text":"{\"success\":true,\"message\":\"Report delivered to your caller.\"}"}]}]},"parent_tool_use_id":"'"$2"'","agent_id":"'"$1"'","session_id":"x"}'
+}
+
+# The line every turn starts with, also those Claude Code starts by itself.
+turn_started() {
+    echo '{"type":"system","subtype":"init","cwd":"'"$PWD"'","session_id":"x","model":"'"$model"'","permissionMode":"auto","terminal_slash_commands":["vim"],"claude_code_version":"2.1.337","uuid":"u"}'
+}
+
+# A turn in which the manager says $1; an empty one without it, which Claude Code 2.1.337
+# also writes after a background subagent has ended.
+turn() {
+    turn_started
+    if [ -n "$1" ]; then
+        # Long enough for a test to see the manager at work.
+        sleep 0.3
+        echo '{"type":"assistant","message":{"model":"'"$model"'","content":[{"type":"text","text":"'"$1"'"}]},"parent_tool_use_id":null,"session_id":"x"}'
+        echo '{"type":"result","subtype":"success","is_error":false,"result":"'"$1"'","num_turns":1}'
+    else
+        echo '{"type":"result","subtype":"success","is_error":false,"result":"","num_turns":0}'
+    fi
+}
+
 while IFS= read -r line; do
     case "$line" in
     *'"type":"user"'*) context=$((context + 1500)) ;;
@@ -144,6 +169,57 @@ while IFS= read -r line; do
         agent_returned toolu_2 'The subagent failed.' true
         echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Both are back."}]},"parent_tool_use_id":null}'
         echo '{"type":"result","subtype":"success","is_error":false,"result":"Both are back."}'
+        ;;
+    *'both in the background'*)
+        # As Claude Code 2.1.337 did with two background subagents: when one ends, a
+        # turn of its own in which the other ends, then an empty turn, a turn for the
+        # other, and an empty turn again. Nothing is read from stdin meanwhile.
+        agent_started e1 toolu_9 '#1 Add the export endpoint' true
+        agent_started e2 toolu_10 'Run false' true
+        echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Started."}]},"parent_tool_use_id":null}'
+        echo '{"type":"result","subtype":"success","is_error":false,"result":"Started."}'
+        (
+            sleep 0.3
+            agent_reported e1 toolu_9 s7 'The endpoint is in.'
+            agent_ended e1 toolu_9 completed 21192
+            turn_started
+            agent_ended e2 toolu_10 failed 21210
+            sleep 0.3
+            echo '{"type":"assistant","message":{"model":"'"$model"'","content":[{"type":"tool_use","id":"t5","name":"Bash","input":{"command":"spool done 1"}}]},"parent_tool_use_id":null,"session_id":"x"}'
+            echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t5","content":"Done.","is_error":false}]},"parent_tool_use_id":null}'
+            echo '{"type":"assistant","message":{"model":"'"$model"'","content":[{"type":"text","text":"The endpoint is in."}]},"parent_tool_use_id":null,"session_id":"x"}'
+            echo '{"type":"result","subtype":"success","is_error":false,"result":"The endpoint is in.","num_turns":2}'
+            turn
+            turn 'The other one failed.'
+            turn
+        ) &
+        ;;
+    *'then nothing'*)
+        echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Soon."}]},"parent_tool_use_id":null}'
+        echo '{"type":"result","subtype":"success","is_error":false,"result":"Soon."}'
+        (
+            sleep 0.3
+            turn
+        ) &
+        ;;
+    *'then hang'*)
+        # A turn Claude Code starts and never ends, which was never seen.
+        echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Soon."}]},"parent_tool_use_id":null}'
+        echo '{"type":"result","subtype":"success","is_error":false,"result":"Soon."}'
+        (
+            sleep 0.3
+            turn_started
+        ) &
+        ;;
+    *'then go on'*)
+        # Lines of a turn without the line that starts one, which was never seen either.
+        echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Soon."}]},"parent_tool_use_id":null}'
+        echo '{"type":"result","subtype":"success","is_error":false,"result":"Soon."}'
+        (
+            sleep 0.3
+            echo '{"type":"assistant","message":{"model":"'"$model"'","content":[{"type":"text","text":"One more thing."}]},"parent_tool_use_id":null,"session_id":"x"}'
+            echo '{"type":"result","subtype":"success","is_error":false,"result":"One more thing.","num_turns":1}'
+        ) &
         ;;
     *'in the background'*)
         agent_started b1 toolu_3 'Watch the build' true

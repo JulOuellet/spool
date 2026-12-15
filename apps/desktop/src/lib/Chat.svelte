@@ -23,9 +23,12 @@
     type ChatMessage,
     type ContextUsage,
   } from './api'
+  import { formatTime } from './dates'
   import { renderMarkdown, renderMarkdownOnce } from './markdown'
   import PlanUsage from './PlanUsage.svelte'
   import SlashMenu from './SlashMenu.svelte'
+  import { subagentHues } from './subagent'
+  import SubagentEnd from './SubagentEnd.svelte'
   import Subagents from './Subagents.svelte'
   import Terminal from './Terminal.svelte'
   import ToolCall from './ToolCall.svelte'
@@ -60,17 +63,29 @@
   }
 
   // What the manager did between two things it said is shown together, as one block of steps.
-  type Entry = { id: number; message: ChatMessage } | { id: number; steps: ChatMessage[] }
+  // A reply is what the manager says and does in one go: it starts after a message of
+  // someone else, and where a turn nobody asked for starts. Its first entry says when it
+  // started and whether it comes straight after another reply.
+  type Entry = ({ message: ChatMessage } | { steps: ChatMessage[] }) & {
+    id: number
+    reply?: { at: string; follows: boolean }
+  }
+  const own = (message?: ChatMessage) => message?.role === 'manager' || message?.role === 'tool'
   const entries = $derived.by(() => {
     const entries: Entry[] = []
+    let previous: ChatMessage | undefined
     for (const message of chat.messages) {
       const last = entries.at(-1)
-      if (message.role !== 'tool') entries.push({ id: message.id, message })
-      else if (last && 'steps' in last) last.steps.push(message)
-      else entries.push({ id: message.id, steps: [message] })
+      const starts = own(message) && (message.starts_turn || !own(previous))
+      const reply = starts ? { at: message.created_at, follows: own(previous) } : undefined
+      if (message.role !== 'tool') entries.push({ id: message.id, message, reply })
+      else if (last && 'steps' in last && !reply) last.steps.push(message)
+      else entries.push({ id: message.id, steps: [message], reply })
+      previous = message
     }
     return entries
   })
+  const hues = $derived(subagentHues(chat.messages))
 
   const follow = new Follow()
   let menu = $state<SlashMenu>()
@@ -345,12 +360,25 @@
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="log" use:follow.watch {onclick}>
       {#each entries as entry (entry.id)}
+        {#if entry.reply}
+          <div class="reply" class:follows={entry.reply.follows}>
+            <time datetime={entry.reply.at}>{formatTime(entry.reply.at)}</time>
+          </div>
+        {/if}
         {#if 'steps' in entry}
           <div class="steps">
             {#each entry.steps as step (step.id)}
-              <ToolCall tool={step.tool} summary={step.body} />
+              <ToolCall
+                tool={step.tool}
+                summary={step.body}
+                hue={hues.get(step.started_subagent ?? '')}
+              />
             {/each}
           </div>
+        {:else if entry.message.role === 'subagent' && entry.message.subagent}
+          <SubagentEnd message={entry.message} hue={hues.get(entry.message.subagent.id)}>
+            <div class="markdown">{@html renderMarkdownOnce(entry.message.body)}</div>
+          </SubagentEnd>
         {:else if entry.message.role === 'manager'}
           <div class="message markdown">{@html renderMarkdownOnce(entry.message.body)}</div>
         {:else if entry.message.role === 'peer'}
@@ -375,7 +403,7 @@
             <div class="text">{entry.message.body}</div>
           </div>
         {:else}
-          <div class="message user">
+          <div class="message user" title={formatTime(entry.message.created_at)}>
             {#each entry.message.images as id (id)}
               <img src={imageUrl(id)} alt="Attached to this message" onload={follow.keep} />
             {/each}
@@ -431,7 +459,7 @@
       </div>
     {/if}
 
-    <Subagents subagents={chat.subagents} />
+    <Subagents subagents={chat.subagents} {hues} />
 
     <form onsubmit={(event) => (event.preventDefault(), submit())}>
       <SlashMenu bind:this={menu} bind:text={draft.text} quiet={recalled(draft.text)} />
@@ -915,6 +943,29 @@
     min-width: 0;
     padding-left: 0.7rem;
     border-left: 2px solid var(--border);
+  }
+
+  /* Where a reply of the manager starts, with its time. A line sets it apart from the
+     reply right above, when that is what comes before. */
+  .reply {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    margin-bottom: -0.45rem;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted);
+  }
+
+  .reply.follows {
+    margin-top: 0.4rem;
+  }
+
+  .reply.follows::after {
+    content: '';
+    flex: 1;
+    height: 1px;
+    background: var(--border);
   }
 
   .empty,

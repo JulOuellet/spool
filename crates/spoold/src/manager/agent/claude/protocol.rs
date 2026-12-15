@@ -21,7 +21,7 @@ pub(super) enum Output {
         terminal_slash_commands: Option<Vec<String>>,
         // Absent on a line without a subtype.
         #[serde(flatten)]
-        task: Option<TaskLine>,
+        notice: Option<Notice>,
     },
     // The answer to a request of spoold's.
     ControlResponse {
@@ -158,10 +158,14 @@ pub(super) enum ControlRequest {
     Other,
 }
 
-/// A `system` line about a task of Claude Code, of which a subagent is one kind.
+/// What a `system` line with a subtype says: that a turn starts, or something about a
+/// task of Claude Code, of which a subagent is one kind.
 #[derive(Deserialize)]
 #[serde(tag = "subtype", rename_all = "snake_case")]
-pub(super) enum TaskLine {
+pub(super) enum Notice {
+    /// Written at the start of every turn, also of those Claude Code starts by itself:
+    /// it does when a task in the background has ended.
+    Init,
     TaskStarted {
         task_id: String,
         task_type: Option<String>,
