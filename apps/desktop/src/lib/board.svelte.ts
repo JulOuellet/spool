@@ -16,7 +16,7 @@ import { appendDraft, chat, refreshChat, setChats, setTaskChats } from './chat.s
 import { standaloneScope } from './api'
 import { keepDrafts } from './drafts.svelte'
 import { coalesced } from './coalesce'
-import { addDays, today } from './dates'
+import { addDays, daysBetween, today } from './dates'
 import { followCli, refreshCli } from './cli.svelte'
 import { followUsage, refreshUsage } from './usage.svelte'
 
@@ -88,6 +88,8 @@ export type View = 'timeline' | 'map'
 
 export const ui = $state({
   view: 'map' as View,
+  // Whether tasks are shown as summaries, without their items.
+  far: false,
   highlighted: null as string | null,
   // An item the board is asked to move to from elsewhere, until it has.
   reveal: null as string | null,
@@ -272,6 +274,13 @@ export function findTask(id: string | null): Task | undefined {
 export function taskColor(id: string | null): string {
   const task = findTask(id)
   return task ? `var(--task-${task.color})` : 'var(--muted)'
+}
+
+// How pressing a task's due date is: past, within three days, or neither.
+export function urgency(task: Task): '' | 'soon' | 'overdue' {
+  if (task.done || !task.hasDue) return ''
+  const daysLeft = daysBetween(today(), task.due)
+  return daysLeft < 0 ? 'overdue' : daysLeft <= 3 ? 'soon' : ''
 }
 
 export function taskItems(id: string): Item[] {

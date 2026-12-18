@@ -222,9 +222,4 @@
   .card :global(.svelte-flow__handle.connectingto) {
     opacity: 1;
   }
-
-  :global(.far) .card {
-    opacity: 0;
-    pointer-events: none;
-  }
 </style>
