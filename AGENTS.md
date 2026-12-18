@@ -425,6 +425,24 @@ It is separate from the manager's Claude Code process.
 - In the app: `Terminal.svelte` (xterm.js), shown in the chat panel in place of
   the conversation (`chat.mode`).
 
+## Builds
+
+spoold and the CLI must come from the same build, since the managers' instructions are
+compiled into spoold and name the CLI's commands.
+
+- `spool_api::BUILD` is the commit the workspace was built from (first 10 characters),
+  set by `crates/spool-api/build.rs`, which runs again when the checkout's `HEAD` or its
+  log changes. Outside a git checkout it is the package version. Changes that are not
+  committed do not change it.
+- The CLI sends it in the `x-spool-build` header of every request, and prints it for
+  `spool --version`. A layer in `http.rs` (`refuse_other_builds`) answers another build
+  with `426` and a message saying to rebuild both, before any route. Requests without the
+  header (the app, `curl`, a CLI from before this) are served.
+- spoold runs `spool --version` with its managers' `PATH` (`spoold/src/cli.rs`) when it
+  starts, logging a warning, and for each `GET /health`, whose `cli` field is `ok`,
+  `mismatch` (with what was `found`) or `missing`. The app reads it when the event stream
+  connects and once a minute (`cli.svelte.ts`) and shows a warning on the board.
+
 ## Settings
 
 Board-wide settings are rows in the `settings` table (`spool-core/src/settings.rs`),
@@ -598,8 +616,11 @@ The dev shell comes from `flake.nix` through direnv. Python is not available.
 ```
 cargo build
 cargo clippy --workspace
-SPOOL_DB=/tmp/spool-dev.db SPOOL_ADDR=127.0.0.1:7999 cargo run -p spoold
+SPOOL_DB=/tmp/spool-dev.db SPOOL_ADDR=127.0.0.1:7999 target/debug/spoold
 ```
+
+Always build with plain `cargo build`: `cargo run -p spoold` and `cargo build -p spoold`
+leave an older `spool` next to the new spoold, and the managers use that one.
 
 Use `SPOOL_DB` when running locally so the real database is not touched.
 

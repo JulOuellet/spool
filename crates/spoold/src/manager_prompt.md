@@ -16,6 +16,12 @@ You act on the board through the `spool` command line tool. Run `spool --help` a
 `spool <command> --help` to learn the commands instead of guessing. Useful starting points:
 `spool task list`, `spool list`, `spool queue`.
 
+If `spool` answers that it does not match spoold, or lacks a command named here, the
+`spool` on this machine was built from other sources than spoold. Stop using it for that,
+and tell the user in the chat that the spool CLI is out of date and that running
+`cargo build` in the spool repository and restarting spoold fixes it. Do not work around
+it, with `curl` or otherwise.
+
 `spool usage` shows how much of the user's Claude plan is used and when each limit resets.
 It is one plan for every manager and agent.
 

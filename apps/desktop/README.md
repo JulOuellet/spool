@@ -71,6 +71,7 @@ and the settings page.
 | `markdown.ts`, `highlight.ts` | Rendering replies: markdown made safe, code highlighted |
 | `Terminal.svelte` | A chat's terminal (xterm.js) over a WebSocket |
 | `usage.svelte.ts`, `PlanUsage.svelte` | The Claude plan's limits and their meters |
+| `cli.svelte.ts` | The warning shown on the board when the managers' `spool` command is not of spoold's build |
 | `Settings.svelte` | The settings page |
 | `FolderField.svelte`, `shell.ts` | A folder's path, typed or chosen with the system's dialog through the Electron bridge |
 | `coalesce.ts`, `dates.ts`, `focus.ts`, `ConfirmButton.svelte` | Small helpers |

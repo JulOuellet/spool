@@ -7,6 +7,7 @@ use chrono::NaiveDate;
 use clap::{Parser, Subcommand};
 use reqwest::Url;
 use reqwest::blocking::{Client, RequestBuilder, Response};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use spool_api::chat::{ChatScope, ChatView, MessageView, Role, SendMessage, SubagentStatus};
 use spool_api::items::{
     AddDependency, CreateItem, EditItem, ItemView, SetStatus as SetItemStatus, Status,
@@ -20,7 +21,7 @@ use spool_api::tasks::{
 const DEFAULT_ADDR: &str = "127.0.0.1:7878";
 
 #[derive(Parser)]
-#[command(name = "spool", version, about = "Manage the spool work queue")]
+#[command(name = "spool", version = spool_api::BUILD, about = "Manage the spool work queue")]
 struct Cli {
     /// Print the daemon's JSON response instead of formatted text
     #[arg(long, global = true)]
@@ -239,7 +240,14 @@ fn main() -> anyhow::Result<()> {
     let items_url = format!("http://{addr}/items");
     let tasks_url = format!("http://{addr}/tasks");
     let queue_url = format!("http://{addr}/queue");
-    let client = Client::new();
+    // spoold refuses a CLI of another build, which may not mean what it understands.
+    let build = HeaderValue::from_static(spool_api::BUILD);
+    let client = Client::builder()
+        .default_headers(HeaderMap::from_iter([(
+            HeaderName::from_static(spool_api::BUILD_HEADER),
+            build,
+        )]))
+        .build()?;
 
     match cli.command {
         Command::Add { title, task } => {

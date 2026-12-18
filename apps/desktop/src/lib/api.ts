@@ -178,6 +178,16 @@ export interface ContextUsage {
   window: number
 }
 
+export interface Health {
+  status: string
+  version: string
+  // The commit spoold was built from.
+  build: string
+  // The `spool` command on the managers' path: of spoold's build, of another one (named
+  // when it could say which), or absent.
+  cli: { state: 'ok' } | { state: 'mismatch'; found: string | null } | { state: 'missing' }
+}
+
 // How much of the user's Claude plan is used, as Claude Code last reported it.
 export interface UsageView {
   // Empty until Claude Code has reported, and for an account without plan limits.
@@ -369,9 +379,12 @@ export const api = {
   deleteChat: (id: number) => request<void>('DELETE', `/chats/${id}`),
   // spoold has Claude Code read it again when what it has is over a minute old.
   usage: () => request<UsageView>('GET', '/usage'),
+  health: () => request<Health>('GET', '/health'),
 }
 
 export interface StreamHandlers {
+  // The stream connected or reconnected: spoold may be another one than before.
+  onConnect: () => void
   onBoard: () => void
   // Whose conversation changed.
   onChat: (scope: Scope) => void
@@ -386,6 +399,7 @@ export interface StreamHandlers {
 export function subscribe(handlers: StreamHandlers): () => void {
   const source = new EventSource(BASE_URL + '/events')
   source.addEventListener('open', () => {
+    handlers.onConnect()
     handlers.onBoard()
     handlers.onChat(null)
     handlers.onUsage()

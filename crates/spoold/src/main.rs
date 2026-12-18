@@ -1,3 +1,4 @@
+mod cli;
 mod error;
 mod events;
 mod http;
@@ -44,7 +45,8 @@ async fn main() -> anyhow::Result<()> {
         .await
         .with_context(|| format!("failed to bind {addr}"))?;
 
-    info!(%addr, version = env!("CARGO_PKG_VERSION"), "spoold listening");
+    info!(%addr, build = spool_api::BUILD, "spoold listening");
+    cli::warn_unless_ok(&cli::check(&manager::path_with_spool()).await);
 
     let events = Events::new();
     let manager_config = manager::Config {
