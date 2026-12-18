@@ -1,9 +1,9 @@
 use axum::extract::{FromRef, Request, State};
-use axum::http::{HeaderValue, Method, header};
+use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router, routing::get};
-use spool_api::Health;
+use spool_api::{BUILD, BUILD_HEADER, Health};
 use spool_core::chat::ChatService;
 use spool_core::items::ItemService;
 use spool_core::requests::RequestService;
@@ -12,8 +12,9 @@ use spool_core::standalone::StandaloneService;
 use spool_core::tasks::TaskService;
 use tower_http::cors::CorsLayer;
 
+use crate::cli;
 use crate::events::Events;
-use crate::manager::Managers;
+use crate::manager::{Managers, path_with_spool};
 use crate::routes;
 use crate::terminal::Terminals;
 use crate::usage::PlanUsage;
@@ -96,6 +97,7 @@ pub fn router(state: AppState) -> Router {
         ))
         .merge(routes::chat::unannounced())
         .with_state(state)
+        .layer(middleware::from_fn(refuse_other_builds))
         .layer(cors())
 }
 
@@ -116,6 +118,19 @@ async fn announce_changes(State(events): State<Events>, request: Request, next: 
     response
 }
 
+// The CLI names its build with every request. One of another build is told so at once,
+// whatever it asked: its commands may no longer mean what spoold understands. The app and
+// other clients send no such header.
+async fn refuse_other_builds(request: Request, next: Next) -> Response {
+    match request.headers().get(BUILD_HEADER) {
+        Some(theirs) if theirs.as_bytes() != BUILD.as_bytes() => {
+            let theirs = String::from_utf8_lossy(theirs.as_bytes());
+            (StatusCode::UPGRADE_REQUIRED, cli::mismatch(&theirs)).into_response()
+        }
+        _ => next.run(request).await,
+    }
+}
+
 fn cors() -> CorsLayer {
     CorsLayer::new()
         .allow_origin(ALLOWED_ORIGINS.map(HeaderValue::from_static))
@@ -133,6 +148,8 @@ async fn health() -> Json<Health> {
     Json(Health {
         status: "ok".into(),
         version: env!("CARGO_PKG_VERSION").into(),
+        build: BUILD.into(),
+        cli: cli::check(&path_with_spool()).await,
     })
 }
 
@@ -177,5 +194,54 @@ pub async fn test_state() -> AppState {
         managers,
         terminals: Terminals::new(folders),
         usage,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::{Body, to_bytes};
+    use tower::ServiceExt;
+
+    use super::*;
+
+    async fn answer(path: &str, build: Option<&str>) -> (StatusCode, String) {
+        let mut request = Request::builder().uri(path);
+        if let Some(build) = build {
+            request = request.header(BUILD_HEADER, build);
+        }
+        let request = request.body(Body::empty()).unwrap();
+        let response = router(test_state().await).oneshot(request).await.unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, String::from_utf8(body.to_vec()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_cli_of_another_build_is_refused_whatever_it_asks() {
+        for path in ["/items", "/no-such-route"] {
+            let (status, body) = answer(path, Some("an-older-build")).await;
+
+            assert_eq!(status, StatusCode::UPGRADE_REQUIRED);
+            assert_eq!(body, cli::mismatch("an-older-build"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cli_of_this_build_and_clients_that_name_none_are_served() {
+        for build in [Some(BUILD), None] {
+            let (status, body) = answer("/items", build).await;
+
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body, "[]");
+        }
+    }
+
+    #[tokio::test]
+    async fn health_names_the_build() {
+        let (status, body) = answer("/health", None).await;
+
+        assert_eq!(status, StatusCode::OK);
+        let health: Health = serde_json::from_str(&body).unwrap();
+        assert_eq!(health.build, BUILD);
     }
 }

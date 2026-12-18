@@ -79,9 +79,16 @@ rest works without it.
 
 ```
 cargo build
-SPOOL_DB=/tmp/spool-dev.db SPOOL_ADDR=127.0.0.1:7999 cargo run -p spoold
-SPOOL_ADDR=127.0.0.1:7999 cargo run -q -p spool-cli -- --help
+SPOOL_DB=/tmp/spool-dev.db SPOOL_ADDR=127.0.0.1:7999 target/debug/spoold
+SPOOL_ADDR=127.0.0.1:7999 target/debug/spool --help
 ```
+
+Build with plain `cargo build`, which builds spoold and the `spool` command together.
+The managers use the `spool` next to the spoold that runs them, and
+`cargo run -p spoold` or `cargo build -p spoold` would leave an older one there. Both
+carry the commit they were built from: a `spool` of another build is refused by spoold
+with a message saying so, spoold logs a warning when the one beside it does not match,
+and the app shows it on the board.
 
 Without `SPOOL_DB` and `SPOOL_ADDR`, spoold uses the real database and
 `127.0.0.1:7878`. Use a scratch database when trying things out.

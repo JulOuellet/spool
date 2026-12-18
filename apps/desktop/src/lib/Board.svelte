@@ -23,6 +23,7 @@
     type View,
   } from './board.svelte'
   import { chat, showStandalone } from './chat.svelte'
+  import { cli } from './cli.svelte'
   import { today } from './dates'
   import ItemMenu from './ItemMenu.svelte'
   import ItemNode from './ItemNode.svelte'
@@ -291,6 +292,9 @@
         {/if}
       </div>
       <div class="usage"><PlanUsage /></div>
+      {#if cli.warning}
+        <p class="cli-warning" role="status">{cli.warning}</p>
+      {/if}
     </Panel>
   </SvelteFlow>
 
@@ -396,6 +400,17 @@
 
   .usage {
     margin-top: 0.5rem;
+  }
+
+  .cli-warning {
+    max-width: 20rem;
+    margin: 0.5rem 0 0 auto;
+    padding: 0.4rem 0.6rem;
+    font-size: 12px;
+    color: var(--warning);
+    background: var(--surface);
+    border: 1px solid var(--warning);
+    border-radius: 8px;
   }
 
   .views {

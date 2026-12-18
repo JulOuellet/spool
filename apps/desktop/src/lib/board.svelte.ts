@@ -17,6 +17,7 @@ import { standaloneScope } from './api'
 import { keepDrafts } from './drafts.svelte'
 import { coalesced } from './coalesce'
 import { addDays, today } from './dates'
+import { followCli, refreshCli } from './cli.svelte'
 import { followUsage, refreshUsage } from './usage.svelte'
 
 export type Status = ItemStatus
@@ -175,7 +176,10 @@ export function connect(): () => void {
   refreshChat(chat.scope)
   refreshUsage()
   const unfollowUsage = followUsage()
+  refreshCli()
+  const unfollowCli = followCli()
   const unsubscribe = subscribe({
+    onConnect: refreshCli,
     onBoard: refresh,
     onChat: refreshChat,
     onDelta: appendDraft,
@@ -185,6 +189,7 @@ export function connect(): () => void {
   return () => {
     unsubscribe()
     unfollowUsage()
+    unfollowCli()
   }
 }
 

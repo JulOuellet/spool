@@ -11,9 +11,15 @@ SQL belong in [`spool-core`](../spool-core/README.md), not here.
 ## Running
 
 ```
-SPOOL_DB=/tmp/spool-dev.db SPOOL_ADDR=127.0.0.1:7999 cargo run -p spoold
+cargo build
+SPOOL_DB=/tmp/spool-dev.db SPOOL_ADDR=127.0.0.1:7999 target/debug/spoold
 curl http://127.0.0.1:7999/health
 ```
+
+Build the whole workspace rather than spoold alone: the managers are given the `spool`
+next to spoold's executable, and it has to be of the same build. `/health` says whether
+it is (`cli`), and spoold logs a warning at startup when it is not. Requests from a
+`spool` of another build are answered `426` with a message saying to rebuild both.
 
 It logs to stderr and stops cleanly on SIGINT or SIGTERM.
 
@@ -33,7 +39,8 @@ only.
 | Module | Holds |
 | --- | --- |
 | `main.rs` | Startup, configuration from the environment, shutdown |
-| `http.rs` | The router, shared state, CORS, and the layer that announces changes |
+| `http.rs` | The router, shared state, CORS, the layer that announces changes and the one that refuses a CLI of another build |
+| `cli.rs` | Whether the `spool` on the managers' path is of this build |
 | `routes/` | One file per area: `items`, `requests` (the queue), `tasks`, `chat`, `standalone` (the user's own chats), `scope` (which chat a request means), `terminal`, `settings`, `usage` |
 | `events.rs` | The event stream |
 | `manager.rs`, `manager/subagents.rs` | The managers and what is known of their subagents |
@@ -83,7 +90,7 @@ Bodies are JSON, with the types of [`spool-api`](../spool-api/README.md).
 | Settings | `GET`, `PUT /settings` | Read or save the settings as one document |
 | Usage | `GET /usage` | The Claude plan's limits |
 | Events | `GET /events` | The event stream |
-| | `GET /health` | Status and version |
+| | `GET /health` | Status, version, build, and whether the managers' `spool` is of that build |
 
 The chat routes mean the root manager without `?task=`, that task's manager
 with it, and a standalone chat with `?chat=<id>`; both together are refused.

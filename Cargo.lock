@@ -1596,6 +1596,7 @@ dependencies = [
  "spool-api",
  "spool-core",
  "tokio",
+ "tower",
  "tower-http 0.7.1",
  "tracing",
  "tracing-subscriber",

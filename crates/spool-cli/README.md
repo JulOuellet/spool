@@ -10,13 +10,21 @@ it. The desktop app offers the same changes by hand. The crate depends only on
 ## Running
 
 ```
-cargo run -q -p spool-cli -- --help
-cargo run -q -p spool-cli -- task add "Billing rework" --ref PAY-12
+cargo build
+target/debug/spool --help
+target/debug/spool task add "Billing rework" --ref PAY-12
 ```
 
 The binary is named `spool`. It calls spoold at `SPOOL_ADDR`, by default
 `127.0.0.1:7878`, and fails with a message if spoold is not running. spoold
 sets `SPOOL_ADDR` for its managers.
+
+It names its build (the commit it was built from, also printed by `spool --version`)
+with every request. spoold refuses one of another build, whatever the command:
+
+```
+Error: spoold refused the request (426 Upgrade Required): spool CLI (built from 1bcfcb58af) does not match spoold (built from 5d0c2a9e41). Rebuild both with `cargo build`, then restart spoold.
+```
 
 `--json` on any command prints spoold's JSON response instead of formatted
 text. Every command has `--help`.

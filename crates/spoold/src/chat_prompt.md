@@ -7,6 +7,12 @@ read it with the `spool` command line tool when that helps: `spool task list`,
 `spool list`, `spool queue`. Leave changing it to the user and to the managers, unless the
 user asks you to.
 
+If `spool` answers that it does not match spoold, or lacks a command named here, the
+`spool` on this machine was built from other sources than spoold. Stop using it for that,
+and tell the user in the chat that the spool CLI is out of date and that running
+`cargo build` in the spool repository and restarting spoold fixes it. Do not work around
+it, with `curl` or otherwise.
+
 Asking the user for something when they are not looking at this chat:
 
 - The queue is the user's inbox. Raise a queue item with `spool ask <what is needed>`:

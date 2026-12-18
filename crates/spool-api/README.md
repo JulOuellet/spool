@@ -5,7 +5,7 @@ enums with serde. [`spoold`](../spoold/README.md) and
 [`spool-cli`](../spool-cli/README.md) both depend on it, so they agree on the
 JSON.
 
-It must not contain logic, and it knows nothing of `spool-core`: spoold
+It must not contain logic (its `build.rs` only reads the current commit from git), and it knows nothing of `spool-core`: spoold
 converts between core types and these.
 
 | Module | Holds |
@@ -18,7 +18,7 @@ converts between core types and these.
 | `terminal` | `OpenTerminal` (query of the WebSocket route) and `ClientMessage` (what a client sends over it) |
 | `settings` | `Settings` |
 | `usage` | `UsageView`, `LimitView` |
-| `lib.rs` | `Health` |
+| `lib.rs` | `Health` and `CliState`; `BUILD`, the commit the workspace was built from, and `BUILD_HEADER`, the header the CLI sends it in |
 
 The desktop app is written in TypeScript and cannot use this crate; it mirrors
 the types by hand in `apps/desktop/src/lib/api.ts`. A change here needs the
