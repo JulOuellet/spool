@@ -62,7 +62,7 @@ Tasks:
 | Command | Does |
 | --- | --- |
 | `spool task add <title> [--ref] [--link] [--start] [--due] [--dir]` | Create a task |
-| `spool task list [--all]` | List tasks; `--all` includes archived ones |
+| `spool task list [--all]` | List tasks, in the order the user gave them in the app; `--all` includes archived ones |
 | `spool task edit <task> [--title] [--ref \| --no-ref] [--link \| --no-link] [--start] [--due \| --no-due]` | Change what is named; the rest stays |
 | `spool task done <task>`, `reopen`, `archive` | Set a task's status |
 | `spool task due <task> [<date> \| --clear]` | Set or clear the due date |

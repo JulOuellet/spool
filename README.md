@@ -25,13 +25,17 @@ work. The aim is less context switching.
 
 ## What it looks like in use
 
-- The board is a zoomable canvas. Each task is a row on a time axis, with its
-  items as cards laid out in columns by dependency. Tasks, items, statuses,
-  dependencies and dates can be changed by hand.
+- The board lists every task as a row: what its manager is up to, its progress, what
+  is next, its due date. The tasks that need you come first, and within that you drag
+  them into the order that matters to you. A click opens a task as a canvas, with its
+  items as cards laid out in columns by dependency. A timeline shows the tasks over
+  their dates instead. Tasks, items, statuses, dependencies and dates can be changed
+  by hand.
 - The queue is a dock at the bottom of the board. You reorder it, add
   requests of your own, and mark each one handled once it is dealt with,
   typing a reply when a manager asked a question.
-- Each manager has a chat, beside the board or filling the window. It shows the
+- Each manager has a chat, beside the board (half the window each, or as you drag
+  the edge) or filling the window. It shows the
   manager's replies as they are written, its tool calls, and its questions when
   it wants approval for something. Messages can carry images. Typing `/` lists
   Claude Code's slash commands. The chat input shows the model and how full the

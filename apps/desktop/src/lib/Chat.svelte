@@ -8,7 +8,7 @@
     renameChat,
     say,
     selectChat,
-    setChatWidth,
+    setChatShare,
     shownStandalone,
     stop,
     type ChatSize,
@@ -68,16 +68,18 @@
   )
 
   // The narrowest the docked chat and the board beside it may get.
-  const MIN_WIDTH = 300
+  const MIN_CHAT = 320
+  const MIN_BOARD = 360
 
-  // Dragging the docked chat's left edge changes its width. The pointer is captured, so
-  // the moves keep arriving while it is over the board.
+  // Dragging the docked chat's left edge changes its share of the window. The pointer is
+  // captured, so the moves keep arriving while it is over the board.
   function startResize(event: PointerEvent) {
     const handle = event.currentTarget as HTMLElement
     handle.setPointerCapture(event.pointerId)
+    // The chat ends where the window does.
     const right = handle.parentElement!.getBoundingClientRect().right
     const move = (event: PointerEvent) =>
-      setChatWidth(Math.max(MIN_WIDTH, Math.min(right - event.clientX, right - MIN_WIDTH)))
+      setChatShare(Math.max(MIN_CHAT, Math.min(right - event.clientX, right - MIN_BOARD)) / right)
     handle.addEventListener('pointermove', move)
     handle.addEventListener('pointerup', () => handle.removeEventListener('pointermove', move), {
       once: true,
@@ -287,7 +289,12 @@
   }
 </script>
 
-<aside class="chat {chat.size}" style:flex-basis={focus ? undefined : `${chat.width}px`}>
+<aside
+  class="chat {chat.size}"
+  style:flex-basis={focus ? undefined : `${chat.share * 100}%`}
+  style:--min-chat="{MIN_CHAT}px"
+  style:--min-board="{MIN_BOARD}px"
+>
   {#if focus}
     <ChatBar wide />
   {:else}
@@ -602,10 +609,11 @@
 <style>
   .chat {
     position: relative;
-    flex: 0 0 400px;
+    flex: 0 0 50%;
     display: flex;
-    max-width: calc(100% - 300px);
-    min-width: 0;
+    /* In a window too narrow for both, the chat keeps its width and the board gives way. */
+    max-width: calc(100% - var(--min-board));
+    min-width: var(--min-chat);
     min-height: 0;
     font-size: 14px;
     background: var(--surface);
@@ -618,6 +626,7 @@
     inset: 0;
     z-index: 30;
     max-width: none;
+    min-width: 0;
     border-left: none;
   }
 

@@ -80,10 +80,12 @@
     position: relative;
   }
 
+  /* Opens to the right of the button, which is the first of the board's buttons: on a
+     narrow board there is no room to its left. */
   form {
     position: absolute;
     top: calc(100% + 0.5rem);
-    right: 0;
+    left: 0;
     width: 19rem;
   }
 

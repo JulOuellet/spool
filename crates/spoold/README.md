@@ -57,11 +57,12 @@ Bodies are JSON, with the types of [`spool-api`](../spool-api/README.md).
 
 | Area | Route | Does |
 | --- | --- | --- |
-| Board | `GET`, `POST /tasks` | List tasks (`?archived=true` includes archived ones); create one |
+| Board | `GET`, `POST /tasks` | List tasks in the user's order (`?archived=true` includes archived ones); create one, which goes last |
 | | `PATCH`, `DELETE /tasks/{task}` | Change title, ref, link or dates; delete a task and its items |
 | | `PUT /tasks/{task}/status` | Open, done or archived |
 | | `PUT /tasks/{task}/due-date` | Set or clear the due date |
 | | `PUT /tasks/{task}/dir` | Set or clear the task's folder |
+| | `PUT /tasks/{task}/position` | Move the task in the user's order |
 | | `GET`, `POST /items` | List every item; create one |
 | | `PATCH`, `DELETE /items/{id}` | Change the title; remove the item |
 | | `PUT /items/{id}/status` | Set the status |

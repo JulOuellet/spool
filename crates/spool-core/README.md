@@ -19,7 +19,7 @@ One file per domain in `src/`, with `items.rs` as the blueprint. Each holds:
 | --- | --- |
 | `items` | Items, their statuses and dependencies (`ItemService`) |
 | `requests` | The queue: requests to the user, who raised them and their order (`RequestService`) |
-| `tasks` | Tasks, found by ref or id (`TaskService`) |
+| `tasks` | Tasks, found by ref or id, and the order the user gave them (`TaskService`) |
 | `chat` | Conversations with managers: sessions, messages, attached images, context usage, a manager's model and reasoning level (`ChatService`, `Scope`) |
 | `standalone` | Standalone chats: their name, folder and whether they are closed (`StandaloneService`) |
 | `settings` | Board-wide settings (`SettingsService`) |
