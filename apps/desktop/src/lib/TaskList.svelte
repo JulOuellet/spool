@@ -142,10 +142,10 @@
   .rows {
     display: grid;
     grid-template-columns: auto minmax(7rem, 5fr) auto auto minmax(0, 4fr) auto auto auto;
-    row-gap: 5px;
-    max-width: 72rem;
-    margin: 0 auto;
-    padding: 2px 2px 1rem;
+    row-gap: 6px;
+    /* As wide as the board says, whether or not the list has a scrollbar. */
+    width: var(--rows-width);
+    padding: 2px 0 1rem;
   }
 
   .entry {
@@ -160,7 +160,7 @@
   }
 
   /* The next item is left out there (`TaskRow.svelte`), and its column with it. */
-  @container (max-width: 820px) {
+  @container (max-width: 900px) {
     .rows {
       grid-template-columns: auto minmax(7rem, 1fr) auto auto 0 auto auto auto;
     }

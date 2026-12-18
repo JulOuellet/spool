@@ -5,12 +5,14 @@
     useSvelteFlow,
     useSvelteFlowStore,
     useViewport,
+    type CoordinateExtent,
     type Viewport,
   } from '@xyflow/svelte'
   import '@xyflow/svelte/dist/style.css'
   import { onMount, tick, untrack } from 'svelte'
   import AxisNode from './AxisNode.svelte'
   import {
+    ADD_MENU,
     addDependency,
     askAbout,
     board,
@@ -35,6 +37,7 @@
     AXIS_HEIGHT,
     CARD_HEIGHT,
     CARD_WIDTH,
+    cardsSize,
     dayToX,
     READABLE_ZOOM,
     taskLayout,
@@ -46,24 +49,28 @@
   } from './layout'
   import QueueDock from './QueueDock.svelte'
   import RouteEdge from './RouteEdge.svelte'
+  import TaskHeader from './TaskHeader.svelte'
   import TaskList from './TaskList.svelte'
   import TaskMenu from './TaskMenu.svelte'
-  import TaskNode from './TaskNode.svelte'
+  import TimelineTask from './TimelineTask.svelte'
 
-  const nodeTypes = { axis: AxisNode, task: TaskNode, item: ItemNode }
+  const nodeTypes = { axis: AxisNode, task: TimelineTask, item: ItemNode }
   const edgeTypes = { route: RouteEdge }
   const MARGIN = 40
-  // Room kept clear at the bottom of the canvas for the queue dock.
+  // Room kept clear at the bottom of the board for the queue dock.
   const DOCK_SPACE = 180
-  // How far the buttons at the top are from the canvas's edge.
-  const TOOLS_MARGIN = 15
   // Each step further out, the text of the summaries is drawn this much larger.
   const SCALE_STEP = 1.5
   const SCALE_STEPS = 4
   // The buttons at the top are cut down to fit a board narrower than this.
   const NARROW = 600
-  // The zoom used when flying to a single card.
+  // The zoom used when flying to a single card of the timeline.
   const READING_ZOOM = 0.85
+  // An opened task: the zoom its cards are read at, and how far out at most it is still
+  // opened whole.
+  const TASK_ZOOM = 1
+  const WHOLE_ZOOM = 0.85
+  const LEAST_ZOOM = 0.1
   // The timeline is zoomed by the board alone, as far out as its rows need.
   const TIMELINE_MIN_ZOOM = 0.15
   const RESIZE_SETTLE_MS = 120
@@ -86,9 +93,14 @@
   const opening = layout()
   let nodes = $state.raw(opening.nodes)
   let edges = $state.raw(opening.edges)
+  // An opened task: the room its cards take, from the canvas's origin on.
+  let cards = $state.raw(cardsSize(opening.nodes))
   let dock = $state<HTMLElement>()
+  let canvas: HTMLElement
   let width = $state(0)
   let height = $state(0)
+  let canvasWidth = $state(0)
+  let canvasHeight = $state(0)
   // The height of the buttons at the top, which take more than one row on a narrow board.
   let toolsHeight = $state(0)
   // True while tasks glide to their places in another arrangement.
@@ -98,6 +110,7 @@
   let started = false
   const timeline = $derived(ui.view === 'timeline')
   const listed = $derived(!timeline && ui.opened === null)
+  const opened = $derived(timeline ? null : ui.opened)
   // The text of the summaries keeps about one size on screen: it is enlarged by as much as
   // the canvas is zoomed out, in steps, so that zooming lays the summaries out anew only
   // now and then.
@@ -111,11 +124,9 @@
   )
   const taskCount = $derived(board.tasks.length)
 
-  // The task being looked at: the one that was opened from the list, or on the timeline the
-  // one under the middle of the window, once its items are shown.
+  // Timeline: the task under the middle of the window, once its items are shown.
   const taskInView = $derived.by(() => {
-    if (!timeline) return ui.opened
-    if (ui.far) return null
+    if (!timeline || ui.far) return null
     const { x, y, zoom } = viewport.current
     const centreX = (width / 2 - x) / zoom
     const centreY = (height / 2 - y) / zoom
@@ -130,18 +141,69 @@
     return node?.id ?? null
   })
 
-  // An opened task is zoomed out no further than its cards stay readable, or than the whole
-  // of it when that is further: the way back to the other tasks is the list.
+  // An opened task cannot be moved out of view: the canvas ends a margin around its cards.
+  const translateExtent = $derived<CoordinateExtent>(
+    opened
+      ? [
+          [-MARGIN, -MARGIN],
+          [cards.width + MARGIN, cards.height + MARGIN],
+        ]
+      : [
+          [-Infinity, -Infinity],
+          [Infinity, Infinity],
+        ],
+  )
+
+  // The zoom at which all of an opened task shows in a canvas of this size.
+  function wholeZoom(size: Size): number {
+    return Math.min(
+      size.width / (cards.width + 2 * MARGIN),
+      size.height / (cards.height + 2 * MARGIN),
+    )
+  }
+
+  // An opened task is zoomed out no further than to the whole of it.
   const minZoom = $derived.by(() => {
-    if (timeline) return TIMELINE_MIN_ZOOM
-    const task = nodes.find((node) => node.type === 'task')
-    if (!task?.width || !task.height) return READABLE_ZOOM
-    const free = room()
-    return Math.min(READABLE_ZOOM, free.width / task.width, free.height / task.height)
+    if (!opened) return TIMELINE_MIN_ZOOM
+    const whole = wholeZoom({ width: canvasWidth, height: canvasHeight })
+    return Math.max(LEAST_ZOOM, Math.min(TASK_ZOOM, whole))
   })
-  // Svelte Flow takes the `minZoom` it is given into account for zooming by hand only when
-  // it starts, so a change is handed to it here.
+  // Svelte Flow takes the limits it is given into account for moving by hand only when it
+  // starts, so a change is handed to it here.
   $effect(() => flowStore.setMinZoom(minZoom))
+  $effect(() => flowStore.setTranslateExtent(translateExtent))
+
+  // The view nearest to this one that keeps an opened task where it can be moved to by
+  // hand: what is smaller than the canvas sits in its middle, what is larger fills it.
+  function within({ x, y, zoom }: Viewport, size: Size): Viewport {
+    const along = (offset: number, room: number, length: number) => {
+      const span = (length + 2 * MARGIN) * zoom
+      const start = MARGIN * zoom
+      if (span <= room) return (room - span) / 2 + start
+      return Math.max(room - span + start, Math.min(start, offset))
+    }
+    return { x: along(x, size.width, cards.width), y: along(y, size.height, cards.height), zoom }
+  }
+
+  // The size of the canvas as the page has it now: what is bound to it comes a moment late.
+  function canvasSize(): Size {
+    const { width, height } = canvas.getBoundingClientRect()
+    return { width, height }
+  }
+
+  // The canvas changed size around an opened task, or the task lost cards: it is kept in view.
+  $effect(() => {
+    canvasWidth
+    canvasHeight
+    cards
+    untrack(() => {
+      if (!opened || !started) return
+      const now = flow.getViewport()
+      const zoom = Math.max(now.zoom, minZoom)
+      const kept = within({ ...now, zoom }, canvasSize())
+      if (kept.x !== now.x || kept.y !== now.y || kept.zoom !== now.zoom) flow.setViewport(kept)
+    })
+  })
 
   // Menus open under what was clicked, or above it when that is low in the window.
   const menu = $derived.by(() => {
@@ -158,7 +220,9 @@
 
   $effect(() => {
     ui.layoutVersion
-    ;({ nodes, edges } = untrack(layout))
+    const next = untrack(layout)
+    ;({ nodes, edges } = next)
+    cards = cardsSize(next.nodes)
   })
 
   // The opening view needs both the canvas and the window size, which arrive separately.
@@ -251,10 +315,9 @@
     await settle()
   }
 
-  // The part of the canvas that the buttons and the dock leave free.
+  // Timeline: the part of the canvas that the dock leaves free.
   function room(): Point & Size {
-    const top = timeline ? MARGIN : toolsHeight + 2 * TOOLS_MARGIN
-    return { x: MARGIN, y: top, width: width - 2 * MARGIN, height: height - top - DOCK_SPACE }
+    return { x: MARGIN, y: MARGIN, width: width - 2 * MARGIN, height: height - MARGIN - DOCK_SPACE }
   }
 
   // Every task at once: the list, or the whole timeline, where tasks have their items if
@@ -283,10 +346,40 @@
     return fresh
   }
 
-  // Shows the whole task when its cards stay readable; a long one opens on its next item instead.
+  // Shows a task with its items: as the board itself, or on the timeline.
   async function focusTask(id: string) {
     closeMenu()
     const duration = (await open(id)) ? 0 : 500
+    if (timeline) frameOnTimeline(id, duration)
+    else flow.setViewport(taskHome(id), { duration })
+  }
+
+  // An opened task is shown whole when its cards stay easy to read; a larger one opens on
+  // its next item, or where it starts.
+  function taskHome(id: string): Viewport {
+    const size = canvasSize()
+    const whole = wholeZoom(size)
+    if (whole >= WHOLE_ZOOM) return within({ x: 0, y: 0, zoom: Math.min(TASK_ZOOM, whole) }, size)
+    const next = nextItem(id)
+    const place = next && flow.getInternalNode(next.id)?.internals.positionAbsolute
+    return place ? around(place, size) : within({ x: MARGIN, y: MARGIN, zoom: TASK_ZOOM }, size)
+  }
+
+  // An opened task with the card at `place` in the middle, as far as the task's ends allow.
+  function around(place: Point, size: Size): Viewport {
+    return within(
+      {
+        x: size.width / 2 - (place.x + CARD_WIDTH / 2) * TASK_ZOOM,
+        y: size.height / 2 - (place.y + CARD_HEIGHT / 2) * TASK_ZOOM,
+        zoom: TASK_ZOOM,
+      },
+      size,
+    )
+  }
+
+  // Timeline: shows the whole task when its cards stay readable; a long one is shown at its
+  // next item instead.
+  function frameOnTimeline(id: string, duration: number) {
     const taskWidth = flow.getNode(id)?.width ?? 0
     const next = nextItem(id)
     if (next && taskWidth * READABLE_ZOOM > width - 2 * MARGIN) {
@@ -311,12 +404,16 @@
   function centreOn(id: string, duration: number) {
     const position = flow.getInternalNode(id)?.internals.positionAbsolute
     if (!position) return
-    // Centre the card in the part of the canvas the dock leaves free.
-    const dockOffset = DOCK_SPACE / 2 / READING_ZOOM
-    flow.setCenter(position.x + CARD_WIDTH / 2, position.y + CARD_HEIGHT / 2 + dockOffset, {
-      zoom: READING_ZOOM,
-      duration,
-    })
+    if (timeline) {
+      // Centre the card in the part of the canvas the dock leaves free.
+      const dockOffset = DOCK_SPACE / 2 / READING_ZOOM
+      flow.setCenter(position.x + CARD_WIDTH / 2, position.y + CARD_HEIGHT / 2 + dockOffset, {
+        zoom: READING_ZOOM,
+        duration,
+      })
+    } else {
+      flow.setViewport(around(position, canvasSize()), { duration })
+    }
     ui.highlighted = id
     setTimeout(() => (ui.highlighted = null), 1800)
   }
@@ -366,12 +463,51 @@
 <div
   class="board"
   class:switching
+  class:task={opened}
+  style:--task={opened ? taskColor(opened) : null}
   style:--summary-scale={summaryScale}
   style:--view-left={viewLeft === null ? null : `${viewLeft}px`}
   bind:clientWidth={width}
   bind:clientHeight={height}
   onwheelcapture={onwheel}
 >
+  <!-- First, so that an opened task has it above its canvas. -->
+  <div class="top">
+    <div class="head">
+      {#if opened}
+        <TaskHeader id={opened} onback={() => showOverview()} />
+      {/if}
+      <div class="tools" bind:clientHeight={toolsHeight}>
+        {#if timeline && !ui.far}
+          <button class="back" onclick={() => showOverview()} title="Back to every task (Esc)">
+            ← Timeline
+          </button>
+        {/if}
+        {#if !opened}
+          <NewTask task={taskInView} />
+        {/if}
+        <div class="views">
+          <button aria-pressed={!timeline} onclick={() => switchView('list')}>List</button>
+          <button aria-pressed={timeline} onclick={() => switchView('timeline')}>Timeline</button>
+        </div>
+        {#if board.archived.length > 0}
+          <button class="archived" onclick={() => (ui.archivedOpen = true)} title="Archived tasks: reopen or delete them">
+            Archived {board.archived.length}
+          </button>
+        {/if}
+        <button onclick={() => (ui.settingsOpen = true)}>Settings</button>
+        {#if !chat.open}
+          <button onclick={() => (chat.open = true)}>Manager</button>
+        {/if}
+        <PlanUsage brief={width < NARROW} />
+      </div>
+    </div>
+    {#if cli.warning}
+      <p class="cli-warning" role="status">{cli.warning}</p>
+    {/if}
+  </div>
+
+  <div class="canvas" bind:this={canvas} bind:clientWidth={canvasWidth} bind:clientHeight={canvasHeight}>
   <SvelteFlow
     bind:nodes
     bind:edges
@@ -401,50 +537,24 @@
   >
     <Background gap={24} patternColor="var(--grid)" />
   </SvelteFlow>
+  {#if opened && nodes.length === 0}
+    <p class="empty">
+      No items yet.
+      <button onclick={() => ((ui.menuAnchor = null), (ui.selected = ADD_MENU))}>+ Item</button>
+    </p>
+  {/if}
+  </div>
 
   {#if listed}
     <div
       class="list"
-      style:padding-top="{toolsHeight + 2 * TOOLS_MARGIN}px"
+      style:--rows-width="calc({width}px - 2 * var(--side))"
+      style:padding-top="calc({toolsHeight}px + 2 * var(--side))"
       style:padding-bottom="{DOCK_SPACE}px"
     >
       <TaskList onopen={focusTask} />
     </div>
   {/if}
-
-  <div class="top" style:--margin="{TOOLS_MARGIN}px">
-    <div class="tools" bind:clientHeight={toolsHeight}>
-      {#if !listed && !ui.far}
-        <button class="back" onclick={() => showOverview()} title="Back to every task (Esc)">
-          ← {timeline ? 'Timeline' : 'All tasks'}
-        </button>
-        <!-- The opened task is named here: its own header may be out of view. -->
-        {#if !timeline}
-          <span class="opened" style:--task={taskColor(ui.opened)} title={findTask(ui.opened)?.title}>
-            {findTask(ui.opened)?.key}
-          </span>
-        {/if}
-      {/if}
-      <NewTask task={taskInView} />
-      <div class="views">
-        <button aria-pressed={!timeline} onclick={() => switchView('list')}>List</button>
-        <button aria-pressed={timeline} onclick={() => switchView('timeline')}>Timeline</button>
-      </div>
-      {#if board.archived.length > 0}
-        <button class="archived" onclick={() => (ui.archivedOpen = true)} title="Archived tasks: reopen or delete them">
-          Archived {board.archived.length}
-        </button>
-      {/if}
-      <button onclick={() => (ui.settingsOpen = true)}>Settings</button>
-      {#if !chat.open}
-        <button onclick={() => (chat.open = true)}>Manager</button>
-      {/if}
-      <PlanUsage brief={width < NARROW} />
-    </div>
-    {#if cli.warning}
-      <p class="cli-warning" role="status">{cli.warning}</p>
-    {/if}
-  </div>
 
   {#if board.error}
     <p class="notice" role="alert">{board.error}</p>
@@ -480,13 +590,52 @@
 
 <style>
   .board {
+    /* How far the buttons at the top, the list and the dock are from the board's edge. */
+    --side: 1rem;
     position: relative;
     width: 100%;
     height: 100%;
   }
 
+  /* An opened task is the board: its header, then its canvas down to the dock. */
+  .board.task {
+    display: flex;
+    flex-direction: column;
+    background: color-mix(in oklab, var(--task) 5%, var(--bg));
+  }
+
+  .canvas {
+    position: absolute;
+    inset: 0;
+  }
+
+  .task .canvas {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    /* Down to the top of the dock (`QueueDock.svelte`). */
+    margin-bottom: calc(var(--side) + 140px);
+  }
+
   .board :global(.svelte-flow) {
     background: var(--bg);
+  }
+
+  .board.task :global(.svelte-flow) {
+    background: none;
+  }
+
+  .empty {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    margin: 0;
+    color: var(--muted);
+    white-space: nowrap;
+    translate: -50% -50%;
   }
 
   .board :global(.svelte-flow__edges) {
@@ -521,21 +670,22 @@
     stroke-width: 2;
   }
 
-  /* In place of the canvas, between the buttons and the dock. */
+  /* In place of the canvas, between the buttons and the dock. Its rows end where the dock
+     does; a scrollbar is right of them, at the board's edge. */
   .list {
     position: absolute;
     inset: 0;
     box-sizing: border-box;
-    padding-inline: 1rem;
+    padding-left: var(--side);
     background: var(--bg);
   }
 
   /* The buttons lie over the canvas, which is still reached between them. */
   .top {
     position: absolute;
-    top: var(--margin);
-    left: var(--margin);
-    right: var(--margin);
+    top: var(--side);
+    left: var(--side);
+    right: var(--side);
     z-index: 5;
     pointer-events: none;
   }
@@ -545,21 +695,31 @@
     pointer-events: auto;
   }
 
+  /* Over an opened task they are a band of their own, with the task's header. */
+  .task .top {
+    position: relative;
+    inset: auto;
+    flex: none;
+    padding: 0.75rem var(--side);
+    pointer-events: auto;
+    background: color-mix(in oklab, var(--task) 10%, var(--surface));
+    border-bottom: 1px solid color-mix(in oklab, var(--task) 35%, transparent);
+  }
+
+  /* The header is left of the buttons, or under them where both do not fit in one row. */
+  .head {
+    display: flex;
+    flex-wrap: wrap-reverse;
+    align-items: center;
+    gap: 0.6rem 1.5rem;
+  }
+
+  .head > :global(header) {
+    flex: 1 1 30rem;
+  }
+
   .back {
     margin-right: auto;
-  }
-
-  .back:has(+ .opened) {
-    margin-right: 0;
-  }
-
-  .opened {
-    align-self: center;
-    margin-right: auto;
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--task);
-    white-space: nowrap;
   }
 
   .notice {
@@ -590,10 +750,16 @@
   }
 
   .tools {
+    flex: 1;
     display: flex;
     flex-wrap: wrap;
     justify-content: flex-end;
     gap: 0.5rem 0.75rem;
+  }
+
+  .task .tools {
+    flex: 0 1 auto;
+    margin-left: auto;
   }
 
   .cli-warning {

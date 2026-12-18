@@ -5,13 +5,13 @@
     board,
     dueOf,
     findTask,
-    MANAGER_STATES,
     managerState,
     nextItem,
     taskItems,
     toggleMenu,
     ui,
   } from './board.svelte'
+  import ManagerPill from './ManagerPill.svelte'
 
   let {
     id,
@@ -36,7 +36,7 @@
 
 {#if task}
   <div
-    class="row {state ?? ''}"
+    class="row"
     class:done={task.done}
     class:dragging
     style:--task="var(--task-{task.color})"
@@ -49,9 +49,7 @@
     <span class="key" title={task.key}>{task.key}</span>
     <span class="title" title={task.title}>{task.title}</span>
     {#if state}
-      <span class="state" title={MANAGER_STATES[state].title}>
-        <span>{MANAGER_STATES[state].label}</span>
-      </span>
+      <span class="state"><ManagerPill {id} /></span>
     {/if}
     <span class="progress" title={items.length ? `${done} of ${items.length} items done` : 'No items yet'}>
       <span class="bar"><span style:width="{items.length ? (done / items.length) * 100 : 0}%"></span></span>
@@ -89,16 +87,16 @@
     display: grid;
     grid-template-columns: subgrid;
     align-items: center;
-    height: 40px;
+    height: 56px;
     box-sizing: border-box;
-    padding-left: 12px;
-    font-size: 12px;
+    padding-left: 16px;
+    font-size: 13px;
     color: var(--muted);
     white-space: nowrap;
     background: color-mix(in oklab, var(--task) 8%, var(--surface));
     border: 1px solid color-mix(in oklab, var(--task) 22%, transparent);
     border-left: 5px solid var(--task);
-    border-radius: 9px;
+    border-radius: 10px;
     cursor: pointer;
     user-select: none;
     transition: background 0.15s;
@@ -111,7 +109,7 @@
 
   .row:focus-visible {
     outline: 2px solid var(--task);
-    outline-offset: 1px;
+    outline-offset: -2px;
   }
 
   .row.dragging {
@@ -128,21 +126,21 @@
   .row > * {
     grid-row: 1;
     min-width: 0;
-    margin-right: 12px;
+    margin-right: 16px;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
   .key {
     grid-column: 1;
-    max-width: 6.5rem;
+    max-width: 7rem;
     font-weight: 600;
     color: var(--task);
   }
 
   .title {
     grid-column: 2;
-    font-size: 14px;
+    font-size: 16px;
     font-weight: 500;
     color: var(--text);
   }
@@ -150,82 +148,31 @@
   .state {
     grid-column: 3;
     display: flex;
-    align-items: center;
-    gap: 5px;
     justify-self: start;
-    padding: 1px 8px;
-    font-size: 11px;
-    font-weight: 600;
-    color: var(--accent);
-    border: 1px solid color-mix(in oklab, currentColor 50%, transparent);
-    border-radius: 999px;
-  }
-
-  .state::before {
-    content: '';
-    flex: none;
-    width: 6px;
-    height: 6px;
-    background: currentColor;
-    border-radius: 50%;
-  }
-
-  .working .state {
-    color: var(--task);
-  }
-
-  /* Stepped, not faded: it may stay on for long, and a stepped colour costs no redraw
-     in between. */
-  .working .state::before {
-    animation: working 1.4s step-end infinite;
-  }
-
-  @keyframes working {
-    50% {
-      background: color-mix(in oklab, var(--task) 30%, transparent);
-    }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .working .state::before {
-      animation: none;
-    }
-  }
-
-  .asking .state {
-    color: var(--bg);
-    background: var(--warning);
-    border-color: var(--warning);
-  }
-
-  .failed .state {
-    color: var(--bg);
-    background: var(--danger);
-    border-color: var(--danger);
   }
 
   .progress {
     grid-column: 4;
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: 8px;
     font-variant-numeric: tabular-nums;
   }
 
   .bar {
     flex: none;
-    width: 2.75rem;
-    height: 5px;
+    width: 3.5rem;
+    height: 7px;
     overflow: hidden;
     background: color-mix(in oklab, var(--task) 20%, transparent);
-    border-radius: 3px;
+    border-radius: 4px;
   }
 
   .bar span {
     display: block;
     height: 100%;
     background: var(--task);
-    border-radius: 3px;
+    border-radius: 4px;
     transition: width 0.4s;
   }
 
@@ -235,8 +182,8 @@
   }
 
   .next b {
-    margin-right: 3px;
-    font-size: 10px;
+    margin-right: 4px;
+    font-size: 11px;
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.05em;
@@ -259,7 +206,7 @@
   }
 
   .due.overdue {
-    padding: 0 7px;
+    padding: 1px 8px;
     font-weight: 600;
     color: var(--bg);
     background: var(--danger);
@@ -268,9 +215,9 @@
 
   .more {
     grid-column: 8;
-    margin-right: 6px;
-    padding: 0 0.45rem;
-    font-size: 15px;
+    margin-right: 8px;
+    padding: 0 0.5rem;
+    font-size: 17px;
     line-height: 1.5;
     color: var(--muted);
     background: transparent;
@@ -283,31 +230,42 @@
     border-color: var(--border);
   }
 
-  /* What a narrow list leaves out, the least telling first: the next item, then the bar
-     and the queue, and at last all of the manager's state but its dot. */
-  @container (max-width: 820px) {
+  /* What a narrow list leaves out, the least telling first, so that the title keeps its
+     room: the next item, then the queue, then the bar, and at last all of the manager's
+     state but its dot. */
+  @container (max-width: 900px) {
     .next {
       display: none;
     }
   }
 
-  @container (max-width: 600px) {
-    .bar,
+  @container (max-width: 720px) {
     .queued {
       display: none;
     }
   }
 
-  @container (max-width: 470px) {
+  @container (max-width: 560px) {
+    .bar {
+      display: none;
+    }
+
+    .row > * {
+      margin-right: 12px;
+    }
+
     .key {
       max-width: 4.5rem;
     }
+  }
+
+  @container (max-width: 480px) {
 
     .state {
-      padding: 3px;
+      --pill-padding: 3px;
     }
 
-    .state span {
+    .state :global(.label) {
       display: none;
     }
   }
