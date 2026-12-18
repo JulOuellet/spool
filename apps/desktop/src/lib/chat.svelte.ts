@@ -19,8 +19,9 @@ import { coalesced } from './coalesce'
 // Docked: a panel beside the board, as wide as the user made it. Focus: the whole window.
 export type ChatSize = 'docked' | 'focus'
 
-const WIDTH_KEY = 'spool.chat.width'
-const DEFAULT_WIDTH = 400
+const SHARE_KEY = 'spool.chat.share'
+// The board and the docked chat split the window in two halves.
+const DEFAULT_SHARE = 0.5
 
 const blank = () => ({
   // The folder the manager runs in.
@@ -52,8 +53,9 @@ export const chat = $state({
   // What the panel shows: the conversation with the manager, or a shell in its folder.
   mode: 'chat' as 'chat' | 'terminal',
   size: 'docked' as ChatSize,
-  // Of the docked panel, in pixels; remembered between visits.
-  width: Number(localStorage.getItem(WIDTH_KEY)) || DEFAULT_WIDTH,
+  // How much of the window's width the docked panel takes, from 0 to 1; remembered
+  // between visits. A share, so that it holds when the window changes size.
+  share: Number(localStorage.getItem(SHARE_KEY)) || DEFAULT_SHARE,
   // Counts the times a chat was chosen; the board moves to its task each time.
   selections: 0,
   // Whether the window has the user's attention: visible and focused.
@@ -226,9 +228,9 @@ export function answer(allow: boolean) {
   send(api.answerApproval(allow, chat.scope))
 }
 
-export function setChatWidth(width: number) {
-  chat.width = Math.round(width)
-  localStorage.setItem(WIDTH_KEY, String(chat.width))
+export function setChatShare(share: number) {
+  chat.share = Math.round(share * 1000) / 1000
+  localStorage.setItem(SHARE_KEY, String(chat.share))
 }
 
 // Interrupts the reply the manager is working on.

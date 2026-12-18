@@ -75,6 +75,12 @@ pub struct SetDueDate {
     pub due_date: Option<NaiveDate>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct MoveTask {
+    /// Position counted from 1 among all tasks, archived ones included.
+    pub position: usize,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
@@ -94,6 +100,8 @@ pub struct TaskView {
     pub start_date: NaiveDate,
     pub due_date: Option<NaiveDate>,
     pub dir: Option<String>,
+    /// Its place in the user's order of all tasks, counted from 1.
+    pub position: i64,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -113,6 +121,7 @@ mod tests {
             "start_date": "2026-12-08",
             "due_date": "2026-12-21",
             "dir": null,
+            "position": 3,
             "created_at": "2026-12-08T19:22:17.856Z",
             "updated_at": "2026-12-08T19:22:17.856Z"
         }"#;

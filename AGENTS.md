@@ -221,7 +221,7 @@ root manager for the whole board and one manager per task; a chat's scope is
   still write to it.
 - Unread chats: a chat whose manager finished while the user was not reading it is
   marked until they do, on its entry in the chat list (a dot) and on its task on the
-  board (a badge, also on the zoomed-out card).
+  board (a badge on its row in the list, on its row on the timeline and on its box).
   - The mark is the `unread` column of the scope's current conversation in
     `chat_sessions`: `finished`, `failed` or null (`Unread` in `spool-core/src/chat.rs`).
     It is stored, so it holds across restarts of spoold and of the app, and a new
@@ -363,7 +363,14 @@ root manager for the whole board and one manager per task; a chat's scope is
   that until they are back within a few pixels of the end, send a message, change chats
   or click the round button shown meanwhile, which has a dot when something arrived.
 - In the app the chat is chosen explicitly and the board follows it, never the
-  other way round (`chat.svelte.ts`, `Chat.svelte`).
+  other way round (`chat.svelte.ts`, `Chat.svelte`): choosing a task's chat opens that
+  task on the board, choosing the main manager's goes back to every task, and a
+  standalone chat leaves the board where it is (`follow` in `Board.svelte`).
+- The docked chat and the board split the window in two halves. The chat's left edge
+  can be dragged; what is remembered (local storage, `spool.chat.share`) is the chat's
+  share of the window's width, not pixels, so it holds when the window changes size.
+  The chat is at least 320 px wide and leaves the board 360 px. In Focus the chat covers
+  the window, and closed it leaves it all to the board.
 - Routes, all taking `?task=<ref or id>` for a task's manager or `?chat=<id>` for a
   standalone chat (neither is the root manager, both are refused; `ScopeQuery` in
   `spoold/src/routes/scope.rs` reads them for every such route): `GET /chat`,
@@ -510,10 +517,61 @@ limits; reading them from what Claude Code writes is the adapter's
 - `spool usage` prints the same for the managers, whose shared prompt names it. What they
   do with it is still to come.
 
-## Board layout
+## The board
+
+The board is the left part of the window: every task at once, or one task with its
+items. `ui.view` says how every task is shown: as a list (the default) or on a timeline.
+
+### The list
+
+Tasks are not linked to each other, so where one sits among the others means nothing:
+all of them at once are a list of rows (`TaskList.svelte`, `TaskRow.svelte`), plain
+elements that scroll, not a canvas. A canvas is for one task (its items depend on each
+other) and for the timeline (a place there is a date).
+
+- A row is one line, 40 px high: the task's colour, key and title, what its manager is
+  up to (needs you, working, failed, unread: `managerState` in `board.svelte.ts`), a
+  bar with done/total, the item being worked on or the next one, how many requests about
+  it are in the queue, and the due date (plain; amber within three days; a red pill when
+  past). Archived tasks are not listed.
+- The rows share one grid (`subgrid`), so each kind of thing is a column down the list,
+  and a column that no row fills takes no room. A narrow list leaves out the least
+  telling first (container queries in `TaskRow.svelte`): the next item under 820 px,
+  then the bar and the queue, and at last the manager's state shrinks to its dot. At the
+  default half of a 1400 px window the next item is already left out.
+- Order: rows are grouped by how much they need the user (`attention`): the manager
+  waits for an answer or failed; left something unread; is working; the other open
+  tasks; the done ones, dimmed. Within a group they are in the user's own order, which
+  spoold keeps (`position`, see "Data model decisions"). The group follows from the
+  task's state, so a task that changes state moves to its new group, at the place its
+  position gives it there. A group has no heading, only a gap above it: the rows of the
+  first three say what they are with their state, and headings cost five lines.
+- Dragging a row moves it within its group and saves its position when it is dropped
+  (`PUT /tasks/{task}/position`). It takes the place of the row of its group nearest to
+  the pointer, so a drag towards another group ends at the edge of its own. Alt with an
+  arrow key does the same from the keyboard. The app works out the position among all
+  tasks from the row's new neighbour (`saveTaskPosition`), because spoold also counts
+  the archived tasks.
+- A row is made once: the list's order is one text (`order` in `TaskList.svelte`), so a
+  reload of the managers' states that moves no row goes through no row.
+- A click on a row (or Enter) opens the task: the canvas takes the list's place and
+  shows that task alone (`ui.opened`, `taskLayout`), framed between the buttons and the
+  dock; a task too wide to be read whole opens on its next item. "← All tasks" and
+  Escape (outside a text field and the chat) go back, and the list is where it was
+  scrolled to. The task's key stands beside "← All tasks", since the task's own header
+  may be out of view.
+- Inside a task the canvas zooms out no further than where its cards stay readable
+  (`READABLE_ZOOM`), or than the whole task if that is further. Svelte Flow reads
+  `minZoom` for zooming by hand only when it starts, so the board hands it each change
+  (`setMinZoom` of its store).
+- A row's `⋯` button, or a right click on the row, opens the task's menu (`TaskMenu`):
+  title, ref, dates, link and folder, new items, chat, done, archive, delete.
+- `board.tasks` is in the user's order, so the chats of the tasks are listed in it too.
+
+### A task's items
 
 `apps/desktop/src/lib/layout.ts` places a task's item cards in columns by dependency
-depth and builds the edges with them (`buildLayout`).
+depth and builds the edges with them (`laneOf`, `laneLayout`).
 
 - A dependency that skips columns gets a thin slot in each column it skips, so its edge
   runs between the cards there. `RouteEdge.svelte` draws the edge through those slots.
@@ -522,24 +580,26 @@ depth and builds the edges with them (`buildLayout`).
 - Hovering a card, or opening its menu, lights its own dependencies and dims the rest of
   its task (`emphasis` and `nearFocus` in `board.svelte.ts`).
 
-Tasks are laid out in one of two ways (`ui.far`): with their items, or as summaries
-(`TaskSummary.svelte`) where the items would be too small to read (`SUMMARY_ZOOM`).
+### The timeline
 
-- A summary has a layout of its own, without item nodes: on the map a grid of cards of
-  one size, on the timeline a low row over the task's dates. The overview picks the way
-  and, on the map, how many tasks sit side by side, from what fits the window
-  (`overviewOf`); opening a task or an item lays the items out again.
-- Zooming across `SUMMARY_ZOOM` by hand swaps the two (`swap` in `Board.svelte`). The
-  canvas is not moved then, because it is in the middle of a zoom: the map's `origin` is,
-  so that the task under the pointer stays under it.
+Every task is a row on a time axis, from its start date to its due date
+(`timelineLayout`). The wheel moves through time; the zoom is the board's.
+
+- Tasks are laid out in one of two ways (`ui.far`): with their items where those stay
+  readable with every task in the window (`timelineFits`), else as summaries
+  (`TimelineRow.svelte`), low rows without item nodes. A click on a task lays the items
+  out and moves to it; "← Timeline" and Escape go back.
 - A summary's text is laid out at its size on screen and enlarged with a transform by
   `--summary-scale`, which the board sets in steps of 1.5 as the canvas is zoomed out.
-  The text therefore stays readable, and zooming lays the summaries out anew only at a
-  step. What is shown depends on the room left (container queries on the card's size).
-- On the timeline a summary's text stays in the window while its row is (`--view-left`,
-  the only style the board sets on every move of the canvas).
-- A summary's `working` dot steps between two colours (`step-end`) instead of fading: it
-  may stay on for long, and a stepped colour costs no redraw in between.
+  The text therefore stays readable. What is shown depends on the room left (container
+  queries on the row's size).
+- A summary's text stays in the window while its row is (`--view-left`, the only style
+  the board sets on every move of the canvas).
+- Dragging a row's right edge moves the due date.
+
+A `working` dot (in the list and on the timeline) steps between two colours
+(`step-end`) instead of fading: it may stay on for long, and a stepped colour costs no
+redraw in between.
 
 ## Domain layout
 
@@ -630,6 +690,12 @@ needed from the user, raised by a manager or by the user.
   stored. An archived task leaves the board and the list of chats, while its manager,
   conversation and queue requests stay as they are; the board's "Archived" button
   (`ArchivedTasks.svelte`) lists the archived tasks, to reopen (back to `open`) or delete.
+- Tasks have an order, which is the user's own: what matters most first. Each has a
+  `position`, counted from 1 among all tasks, archived ones included, without gaps
+  (deleting a task closes the gap). A new task goes last. `GET /tasks` and
+  `spool task list` give the tasks in that order. Only the user changes it, by dragging
+  a row of the app's list (`PUT /tasks/{task}/position`, `TaskService::move_to`), so
+  the CLI has no command to move a task, as for the queue.
 - A task's `ref` is an optional, unique short key (such as a Jira epic key).
   The Rust field is `reference` because `ref` is a keyword.
 - Dates without a time (`start_date`, `due_date`) are `YYYY-MM-DD` text and

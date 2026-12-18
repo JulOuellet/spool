@@ -12,11 +12,11 @@ import {
   type TaskEdit,
   type TaskView,
 } from './api'
-import { appendDraft, chat, refreshChat, setChats, setTaskChats } from './chat.svelte'
+import { appendDraft, chat, refreshChat, setChats, setTaskChats, statusOf } from './chat.svelte'
 import { standaloneScope } from './api'
 import { keepDrafts } from './drafts.svelte'
 import { coalesced } from './coalesce'
-import { addDays, daysBetween, today } from './dates'
+import { addDays, daysBetween, describeDue, formatDay, today } from './dates'
 import { followCli, refreshCli } from './cli.svelte'
 import { followUsage, refreshUsage } from './usage.svelte'
 
@@ -40,6 +40,8 @@ export interface Task {
   done: boolean
   // The folder of its own the task's work happens in, if it has one.
   dir: string | null
+  // Its place in the user's order of all tasks, archived ones included, counted from 1.
+  position: number
 }
 
 // A task that was taken off the board, with what is left to say of its items.
@@ -72,6 +74,7 @@ const TASK_COLORS = 6
 const OPEN_ENDED_DAYS = 14
 
 export const board = $state({
+  // In the user's order.
   tasks: [] as Task[],
   // Last archived first.
   archived: [] as ArchivedTask[],
@@ -83,12 +86,14 @@ export const board = $state({
   error: null as string | null,
 })
 
-// Timeline: tasks on a fixed time axis. Map: tasks on a canvas that pans and zooms freely.
-export type View = 'timeline' | 'map'
+// How all the tasks are shown: as a list of rows, or on a time axis.
+export type View = 'list' | 'timeline'
 
 export const ui = $state({
-  view: 'map' as View,
-  // Whether tasks are shown as summaries, without their items.
+  view: 'list' as View,
+  // List: the task whose items are shown on the canvas, in place of the list.
+  opened: null as string | null,
+  // Timeline: whether tasks are shown as summaries, without their items.
   far: false,
   highlighted: null as string | null,
   // An item the board is asked to move to from elsewhere, until it has.
@@ -125,6 +130,7 @@ function toTask(task: TaskView): Task {
     hasDue: task.due_date !== null,
     done: task.status === 'done',
     dir: task.dir,
+    position: task.position,
   }
 }
 
@@ -168,6 +174,7 @@ const refresh = coalesced(async () => {
     board.settings = settings
     const open = tasks.filter((task) => task.status !== 'archived')
     board.tasks = open.map(toTask)
+    if (!findTask(ui.opened)) ui.opened = null
     // Items of archived tasks are not shown, only counted.
     board.items = items
       .filter((item) => open.some((task) => task.id === item.task_id))
@@ -281,6 +288,44 @@ export function urgency(task: Task): '' | 'soon' | 'overdue' {
   if (task.done || !task.hasDue) return ''
   const daysLeft = daysBetween(today(), task.due)
   return daysLeft < 0 ? 'overdue' : daysLeft <= 3 ? 'soon' : ''
+}
+
+// A task's due date in few words: one that is near or past says how near, one that is far
+// off is only named. Nothing for a task without one.
+export function dueOf(task: Task): { kind: '' | 'soon' | 'overdue'; text: string } | null {
+  if (task.done) return { kind: '', text: 'done' }
+  if (!task.hasDue) return null
+  const kind = urgency(task)
+  return { kind, text: kind ? describeDue(task.due) : formatDay(task.due) }
+}
+
+export type ManagerState = 'asking' | 'working' | 'failed' | 'unread'
+
+export const MANAGER_STATES: Record<ManagerState, { label: string; title: string }> = {
+  asking: { label: 'needs you', title: 'Its manager is waiting for your answer' },
+  working: { label: 'working', title: 'Its manager is working' },
+  failed: { label: 'failed', title: 'Its manager ran into an error; open its chat to read' },
+  unread: { label: 'unread', title: 'Its manager finished; open its chat to read' },
+}
+
+// What a task's manager is up to or left unread, the most pressing first.
+export function managerState(id: string): ManagerState | null {
+  const manager = statusOf(numeric(id))
+  if (manager?.asking) return 'asking'
+  if (manager?.busy) return 'working'
+  if (manager?.unread === 'failed') return 'failed'
+  return manager?.unread ? 'unread' : null
+}
+
+// The group of a task in the list, the one that most needs the user first: its manager
+// waits for the user or failed, left something unread, is working; then the other open
+// tasks, and the done ones. It follows from the task's state, so it is never chosen by hand.
+export function attention(task: Task): number {
+  const state = managerState(task.id)
+  if (state === 'asking' || state === 'failed') return 0
+  if (state === 'unread') return 1
+  if (state === 'working') return 2
+  return task.done ? 4 : 3
 }
 
 export function taskItems(id: string): Item[] {
@@ -436,6 +481,29 @@ export function moveInQueue(id: string, toIndex: number) {
 export function saveQueuePosition(id: string) {
   const position = queuePosition(id)
   if (position !== null) send(api.moveInQueue(numeric(id), position))
+}
+
+// Puts a task where another one is in the user's order.
+export function moveTask(id: string, onto: string) {
+  const from = board.tasks.findIndex((task) => task.id === id)
+  const to = board.tasks.findIndex((task) => task.id === onto)
+  if (from === -1 || to === -1 || from === to) return
+  const [task] = board.tasks.splice(from, 1)
+  board.tasks.splice(to, 0, task)
+}
+
+// spoold counts a task's position among all tasks, and the board does not show the
+// archived ones: the moved task is given the place right before the task that now follows
+// it here, or right after the one before it.
+export function saveTaskPosition(id: string) {
+  const index = board.tasks.findIndex((task) => task.id === id)
+  const task = board.tasks[index]
+  const after = board.tasks[index + 1]
+  const before = board.tasks[index - 1]
+  if (!task || !(after ?? before)) return
+  // The places are counted without the moved task, which closes the gap it leaves.
+  const without = (other: Task) => other.position - (other.position > task.position ? 1 : 0)
+  send(api.moveTask(numeric(id), after ? without(after) : without(before) + 1))
 }
 
 export function setDue(id: string, due: string) {

@@ -29,6 +29,8 @@ pub struct Task {
     pub due_date: Option<NaiveDate>,
     /// The folder the task's work happens in, where its manager runs.
     pub dir: Option<String>,
+    /// Its place in the user's order of all tasks, counted from 1.
+    pub position: i64,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -95,9 +97,10 @@ impl TaskService {
         Ok(task)
     }
 
+    /// The tasks in the user's order.
     pub async fn list(&self, include_archived: bool) -> Result<Vec<Task>> {
         let mut conn = self.pool.acquire().await?;
-        Ok(list_by_id(&mut conn, include_archived).await?)
+        Ok(list_in_order(&mut conn, include_archived).await?)
     }
 
     // In the methods below, `task` names a task by ref or by id.
@@ -173,11 +176,27 @@ impl TaskService {
         Ok(task)
     }
 
+    /// Moves a task to `position` in the user's order, counted from 1 among all tasks,
+    /// archived ones included; past the end means the end.
+    pub async fn move_to(&self, task: &str, position: usize) -> Result<Task> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let id = require_id(&mut tx, task).await?;
+        let mut ids = ids_in_order(&mut tx).await?;
+        ids.retain(|other| *other != id);
+        ids.insert(position.saturating_sub(1).min(ids.len()), id);
+        renumber(&mut tx, &ids).await?;
+        let task = get(&mut tx, id).await?;
+        tx.commit().await?;
+        Ok(task)
+    }
+
     // Also deletes the task's items.
     pub async fn delete(&self, task: &str) -> Result<()> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let id = require_id(&mut tx, task).await?;
         delete(&mut tx, id).await?;
+        let left = ids_in_order(&mut tx).await?;
+        renumber(&mut tx, &left).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -193,14 +212,32 @@ fn non_blank(text: Option<&str>) -> Option<&str> {
     text.map(str::trim).filter(|text| !text.is_empty())
 }
 
-async fn list_by_id(
+async fn list_in_order(
     conn: &mut SqliteConnection,
     include_archived: bool,
 ) -> sqlx::Result<Vec<Task>> {
-    sqlx::query_as("SELECT * FROM tasks WHERE status != 'archived' OR ? ORDER BY id")
+    sqlx::query_as("SELECT * FROM tasks WHERE status != 'archived' OR ? ORDER BY position")
         .bind(include_archived)
         .fetch_all(conn)
         .await
+}
+
+async fn ids_in_order(conn: &mut SqliteConnection) -> sqlx::Result<Vec<TaskId>> {
+    sqlx::query_scalar("SELECT id FROM tasks ORDER BY position")
+        .fetch_all(conn)
+        .await
+}
+
+// Rewrites positions as 1, 2, 3... in the given order, which must name every task.
+async fn renumber(conn: &mut SqliteConnection, ids: &[TaskId]) -> sqlx::Result<()> {
+    for (index, id) in ids.iter().enumerate() {
+        sqlx::query("UPDATE tasks SET position = ? WHERE id = ?")
+            .bind(index as i64 + 1)
+            .bind(id)
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(())
 }
 
 async fn get(conn: &mut SqliteConnection, id: TaskId) -> sqlx::Result<Task> {
@@ -308,7 +345,8 @@ async fn insert(
     due_date: Option<NaiveDate>,
 ) -> sqlx::Result<Task> {
     sqlx::query_as(
-        "INSERT INTO tasks (ref, title, link, start_date, due_date) VALUES (?, ?, ?, ?, ?) RETURNING *",
+        "INSERT INTO tasks (ref, title, link, start_date, due_date, position) \
+         VALUES (?, ?, ?, ?, ?, (SELECT count(*) + 1 FROM tasks)) RETURNING *",
     )
     .bind(reference)
     .bind(title)
@@ -627,6 +665,89 @@ mod tests {
 
         assert!(service.list(true).await.unwrap().is_empty());
         assert!(matches!(again, Err(Error::TaskNotFound(_))));
+    }
+
+    // Also checks that the positions count from 1 without gaps.
+    async fn titles(service: &TaskService) -> Vec<String> {
+        let tasks = service.list(true).await.unwrap();
+        let positions: Vec<i64> = tasks.iter().map(|task| task.position).collect();
+        let expected: Vec<i64> = (1..=tasks.len() as i64).collect();
+        assert_eq!(positions, expected);
+        tasks.into_iter().map(|task| task.title).collect()
+    }
+
+    #[tokio::test]
+    async fn move_to_reorders_and_a_new_task_goes_last() {
+        let service = TaskService::new(crate::db::test_pool().await);
+        let today = day(2026, 12, 8);
+        for title in ["one", "two", "three"] {
+            service.create(titled(title), today).await.unwrap();
+        }
+
+        service.move_to("3", 1).await.unwrap();
+        assert_eq!(titles(&service).await, ["three", "one", "two"]);
+
+        let moved = service.move_to("3", 2).await.unwrap();
+        assert_eq!(moved.position, 2);
+        assert_eq!(titles(&service).await, ["one", "three", "two"]);
+
+        service.move_to("1", 99).await.unwrap();
+        assert_eq!(titles(&service).await, ["three", "two", "one"]);
+
+        service.create(titled("four"), today).await.unwrap();
+        assert_eq!(titles(&service).await, ["three", "two", "one", "four"]);
+
+        let unknown = service.move_to("NOPE-1", 1).await;
+        assert!(matches!(unknown, Err(Error::TaskNotFound(_))));
+    }
+
+    #[tokio::test]
+    async fn the_order_holds_through_other_changes_and_closes_up_after_a_delete() {
+        let service = TaskService::new(crate::db::test_pool().await);
+        let today = day(2026, 12, 8);
+        for title in ["one", "two", "three"] {
+            service.create(titled(title), today).await.unwrap();
+        }
+        service.move_to("3", 1).await.unwrap();
+
+        service.set_status("3", Status::Archived).await.unwrap();
+        service.set_due_date("1", Some(today)).await.unwrap();
+        assert_eq!(titles(&service).await, ["three", "one", "two"]);
+        let open = service.list(false).await.unwrap();
+        assert_eq!(open[0].position, 2);
+
+        service.delete("1").await.unwrap();
+        assert_eq!(titles(&service).await, ["three", "two"]);
+    }
+
+    #[tokio::test]
+    async fn tasks_from_before_they_had_an_order_keep_the_order_of_their_ids() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let mut before = sqlx::migrate!();
+        let migrations = before.migrations.to_vec();
+        let earlier = migrations
+            .into_iter()
+            .filter(|migration| migration.version < 22);
+        before.migrations = std::borrow::Cow::Owned(earlier.collect());
+        before.run(&pool).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO tasks (id, title, start_date) VALUES \
+             (7, 'seven', '2026-12-08'), (2, 'two', '2026-12-08'), (4, 'four', '2026-12-08')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        sqlx::migrate!().run(&pool).await.unwrap();
+
+        assert_eq!(
+            titles(&TaskService::new(pool)).await,
+            ["two", "four", "seven"]
+        );
     }
 
     #[tokio::test]

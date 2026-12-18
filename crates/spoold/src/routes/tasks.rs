@@ -4,7 +4,7 @@ use axum::routing::{delete, get, put};
 use axum::{Json, Router};
 use chrono::Local;
 use spool_api::tasks::{
-    CreateTask, EditTask, ListTasks, SetDir, SetDueDate, SetStatus, Status, TaskView,
+    CreateTask, EditTask, ListTasks, MoveTask, SetDir, SetDueDate, SetStatus, Status, TaskView,
 };
 use spool_core::chat::Scope;
 use spool_core::tasks::{self as core, NewTask, TaskEdit, TaskService};
@@ -20,6 +20,7 @@ pub fn router() -> Router<AppState> {
         .route("/tasks/{task}/status", put(set_status))
         .route("/tasks/{task}/due-date", put(set_due_date))
         .route("/tasks/{task}/dir", put(set_dir))
+        .route("/tasks/{task}/position", put(move_to))
 }
 
 async fn create(
@@ -80,6 +81,15 @@ async fn set_due_date(
     Ok(Json(task_view(task)))
 }
 
+async fn move_to(
+    State(tasks): State<TaskService>,
+    Path(task): Path<String>,
+    Json(body): Json<MoveTask>,
+) -> Result<Json<TaskView>, ApiError> {
+    let task = tasks.move_to(&task, body.position).await?;
+    Ok(Json(task_view(task)))
+}
+
 async fn remove(
     State(state): State<AppState>,
     Path(task): Path<String>,
@@ -133,6 +143,7 @@ fn task_view(task: core::Task) -> TaskView {
         start_date: task.start_date,
         due_date: task.due_date,
         dir: task.dir,
+        position: task.position,
         created_at: task.created_at,
         updated_at: task.updated_at,
     }
@@ -151,5 +162,69 @@ fn status_view(status: core::Status) -> Status {
         core::Status::Open => Status::Open,
         core::Status::Done => Status::Done,
         core::Status::Archived => Status::Archived,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::{Body, to_bytes};
+    use axum::http::{Method, Request, header};
+    use tower::ServiceExt;
+
+    use super::*;
+
+    async fn send(app: &Router, method: Method, path: &str, body: &str) -> (StatusCode, String) {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_owned()))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, String::from_utf8(body.to_vec()).unwrap())
+    }
+
+    async fn listed(app: &Router) -> Vec<(String, i64)> {
+        let (_, body) = send(app, Method::GET, "/tasks?archived=true", "").await;
+        let tasks: Vec<TaskView> = serde_json::from_str(&body).unwrap();
+        tasks
+            .into_iter()
+            .map(|task| (task.title, task.position))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn tasks_are_listed_in_the_order_the_user_gave_them() {
+        let app = crate::http::router(crate::http::test_state().await);
+        for body in [
+            r#"{"title": "one", "ref": "A-1"}"#,
+            r#"{"title": "two"}"#,
+            r#"{"title": "three"}"#,
+        ] {
+            let (status, _) = send(&app, Method::POST, "/tasks", body).await;
+            assert_eq!(status, StatusCode::CREATED);
+        }
+
+        let (status, body) =
+            send(&app, Method::PUT, "/tasks/3/position", r#"{"position": 1}"#).await;
+        assert_eq!(status, StatusCode::OK);
+        let moved: TaskView = serde_json::from_str(&body).unwrap();
+        assert_eq!((moved.id, moved.position), (3, 1));
+
+        let by_ref = send(
+            &app,
+            Method::PUT,
+            "/tasks/A-1/position",
+            r#"{"position": 9}"#,
+        );
+        assert_eq!(by_ref.await.0, StatusCode::OK);
+        let order =
+            [("three", 1), ("two", 2), ("one", 3)].map(|(title, at)| (title.to_owned(), at));
+        assert_eq!(listed(&app).await, order);
+
+        let unknown = send(&app, Method::PUT, "/tasks/9/position", r#"{"position": 1}"#);
+        assert_eq!(unknown.await.0, StatusCode::NOT_FOUND);
     }
 }

@@ -1,5 +1,5 @@
 import type { Edge, Node } from '@xyflow/svelte'
-import { board, findItem, taskItems, type Item, type Task, type View } from './board.svelte'
+import { board, findItem, findTask, taskItems, type Item, type Task } from './board.svelte'
 import { addDays, daysBetween, startOfWeek, today } from './dates'
 
 export const DAY_WIDTH = 70
@@ -18,11 +18,8 @@ const SWEEPS = 6
 const PADDING = 28
 const HEADER = 56
 const MIN_TASK_HEIGHT = 270
-// Below this zoom item cards are too small to read, so tasks are shown as summaries.
-export const SUMMARY_ZOOM = 0.6
-// A summary on the map: a card of one size, whatever its task holds.
-const SUMMARY_CARD: Size = { width: 640, height: 350 }
-const SUMMARY_GAP = 48
+// Below this zoom item cards are too small to read.
+export const READABLE_ZOOM = 0.6
 // A summary on the timeline: a row over the task's dates, wide enough for its text.
 const SUMMARY_ROW_HEIGHT = 110
 const SUMMARY_ROW_GAP = 18
@@ -31,11 +28,10 @@ const SUMMARY_MIN_WIDTH = 700
 const LEADING_DAYS = 7
 const TRAILING_DAYS = 42
 const TIMELINE_ROW_GAP = 36
-// Map: tasks sit in a grid of equal boxes.
-const MAP_COLUMN_GAP = 70
-const MAP_TASK_GAP = 60
-// Boxes stay wide enough for a task's header even when it has few items.
-const MAP_MIN_COLUMNS = 3
+// A task shown alone: how far apart its columns are.
+const COLUMN_GAP = 70
+// Its box stays wide enough for its header even when it has few items.
+const MIN_COLUMNS = 3
 
 // One place in a column: a card, or the gap through which a dependency passes a column
 // that lies between its two cards.
@@ -194,44 +190,18 @@ export function minTaskWidth(taskId: string, far: boolean): number {
 // A task as its summary shows it: without its items.
 const summaryLane = (task: Task): Lane => ({ task, columns: [], routes: [] })
 
-// The box of a task with its items. All tasks get the same height and, on the map, the
-// same width.
-function taskBox(lanes: Lane[]): Size {
-  const columns = Math.max(MAP_MIN_COLUMNS, ...lanes.map((lane) => lane.columns.length))
+// The height of a task's box with its items, which is that of the tallest task.
+function boxHeight(lanes: Lane[]): number {
   const tallest = Math.max(0, ...lanes.flatMap((lane) => lane.columns.map(columnHeight)))
-  return {
-    width: widthFor(columns, MAP_COLUMN_GAP),
-    height: Math.max(MIN_TASK_HEIGHT, HEADER + PADDING * 2 + tallest),
-  }
+  return Math.max(MIN_TASK_HEIGHT, HEADER + PADDING * 2 + tallest)
 }
 
-// How many boxes of one size to put side by side so that all of them together are shown
-// as large as a window allows, and the zoom at which they then fit it.
-function bestGrid(count: number, box: Size, gap: number, window: Size) {
-  let best = { columns: 1, zoom: 0 }
-  for (let columns = 1; columns <= count; columns++) {
-    const rows = Math.ceil(count / columns)
-    const zoom = Math.min(
-      window.width / (columns * (box.width + gap) - gap),
-      window.height / (rows * (box.height + gap) - gap),
-    )
-    if (zoom > best.zoom) best = { columns, zoom }
-  }
-  return best
-}
-
-// How to show every task at once in a window: with its items where those stay readable,
-// else as summaries. On the map, also how many tasks sit side by side.
-export function overviewOf(view: View, window: Size): { far: boolean; columns: number } {
+// Whether the timeline shows every task at once with its items still readable in a window
+// this high; else it shows summaries.
+export function timelineFits(height: number): boolean {
   const lanes = board.tasks.map(laneOf)
-  const box = taskBox(lanes)
-  if (view === 'timeline') {
-    const rows = AXIS_HEIGHT + lanes.length * (box.height + TIMELINE_ROW_GAP)
-    return { far: window.height / rows < SUMMARY_ZOOM, columns: 1 }
-  }
-  const near = bestGrid(lanes.length, box, MAP_TASK_GAP, window)
-  if (lanes.length === 0 || near.zoom >= SUMMARY_ZOOM) return { far: false, columns: near.columns }
-  return { far: true, columns: bestGrid(lanes.length, SUMMARY_CARD, SUMMARY_GAP, window).columns }
+  const rows = AXIS_HEIGHT + lanes.length * (boxHeight(lanes) + TIMELINE_ROW_GAP)
+  return height / rows >= READABLE_ZOOM
 }
 
 // One task box with its item cards inside, `columnStep` apart, and the edges of its
@@ -336,7 +306,7 @@ const together = (layouts: Layout[]): Layout => ({
 })
 
 // Tasks as rows on a time axis, each running from its start date to its due date.
-function timelineLayout(lanes: Lane[], height: number, rowGap: number, far: boolean): Layout {
+function rowsLayout(lanes: Lane[], height: number, rowGap: number, far: boolean): Layout {
   const axis: Node = {
     id: 'axis',
     type: 'axis',
@@ -363,33 +333,23 @@ function timelineLayout(lanes: Lane[], height: number, rowGap: number, far: bool
   return together([{ nodes: [axis], edges: [] }, ...tasks])
 }
 
-// Tasks in a grid of equal boxes, `columns` to a row, the first one at `origin`.
-function mapLayout(lanes: Lane[], box: Size, gap: number, columns: number, origin: Point): Layout {
-  return together(
-    lanes.map((lane, index) => {
-      const x = origin.x + (index % columns) * (box.width + gap)
-      const y = origin.y + Math.floor(index / columns) * (box.height + gap)
-      return laneLayout(lane, { x, y, ...box }, CARD_WIDTH + MAP_COLUMN_GAP)
-    }),
-  )
-}
-
-export interface Arrangement {
-  view: View
-  // Whether tasks are shown as summaries, without their items.
-  far: boolean
-  // Map: how many tasks sit side by side, and where the first one is.
-  columns: number
-  origin: Point
-}
-
-export function buildLayout({ view, far, columns, origin }: Arrangement): Layout {
-  const lanes = board.tasks.map(far ? summaryLane : laneOf)
-  const box = far ? SUMMARY_CARD : taskBox(lanes)
-  if (view === 'map') {
-    return mapLayout(lanes, box, far ? SUMMARY_GAP : MAP_TASK_GAP, columns, origin)
+// One task alone on the canvas, with its items.
+export function taskLayout(id: string): Layout {
+  const task = findTask(id)
+  if (!task) return { nodes: [], edges: [] }
+  const lane = laneOf(task)
+  const box = {
+    x: 0,
+    y: 0,
+    width: widthFor(Math.max(MIN_COLUMNS, lane.columns.length), COLUMN_GAP),
+    height: boxHeight([lane]),
   }
-  return far
-    ? timelineLayout(lanes, SUMMARY_ROW_HEIGHT, SUMMARY_ROW_GAP, far)
-    : timelineLayout(lanes, box.height, TIMELINE_ROW_GAP, far)
+  return laneLayout(lane, box, CARD_WIDTH + COLUMN_GAP)
+}
+
+// Every task on the time axis: as summaries when `far`, else with its items.
+export function timelineLayout(far: boolean): Layout {
+  if (far) return rowsLayout(board.tasks.map(summaryLane), SUMMARY_ROW_HEIGHT, SUMMARY_ROW_GAP, far)
+  const lanes = board.tasks.map(laneOf)
+  return rowsLayout(lanes, boxHeight(lanes), TIMELINE_ROW_GAP, far)
 }

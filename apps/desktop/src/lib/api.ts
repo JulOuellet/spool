@@ -72,6 +72,8 @@ export interface TaskView {
   due_date: string | null
   // The folder the task's work happens in.
   dir: string | null
+  // Its place in the user's order of all tasks, archived ones included, counted from 1.
+  position: number
   created_at: string
   updated_at: string
 }
@@ -351,6 +353,8 @@ export const api = {
     request<void>('POST', `/queue/${id}/handled`, { reply }),
   moveInQueue: (id: number, position: number) =>
     request<RequestView>('PUT', `/queue/${id}/position`, { position }),
+  moveTask: (id: number, position: number) =>
+    request<TaskView>('PUT', `/tasks/${id}/position`, { position }),
   setDueDate: (taskId: number, due_date: string | null) =>
     request<TaskView>('PUT', `/tasks/${taskId}/due-date`, { due_date }),
   // The chat calls say whose chat is meant with a `Scope`.

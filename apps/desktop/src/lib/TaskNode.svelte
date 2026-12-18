@@ -16,7 +16,7 @@
   import { statusOf } from './chat.svelte'
   import { addDays, describeDue, formatDay } from './dates'
   import { DAY_WIDTH, minTaskWidth } from './layout'
-  import TaskSummary from './TaskSummary.svelte'
+  import TimelineRow from './TimelineRow.svelte'
 
   let { id, positionAbsoluteX, width = 0 }: NodeProps = $props()
 
@@ -56,7 +56,7 @@
 {#if task}
   <div class="task" class:done={task.done} style:--task={taskColor(id)}>
     {#if ui.far}
-      <TaskSummary {id} left={positionAbsoluteX} {width} />
+      <TimelineRow {id} left={positionAbsoluteX} {width} />
     {:else}
       <header in:fade={{ duration: 250 }}>
         <span class="key">{task.key}</span>
