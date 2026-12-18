@@ -1,5 +1,6 @@
 <script lang="ts">
   import { SvelteFlowProvider } from '@xyflow/svelte'
+  import ArchivedTasks from './lib/ArchivedTasks.svelte'
   import Board from './lib/Board.svelte'
   import Chat from './lib/Chat.svelte'
   import { ui } from './lib/board.svelte'
@@ -18,6 +19,9 @@
   {/if}
   {#if ui.settingsOpen}
     <Settings />
+  {/if}
+  {#if ui.archivedOpen}
+    <ArchivedTasks />
   {/if}
 </div>
 

@@ -53,16 +53,17 @@ VITE_SPOOL_URL=http://127.0.0.1:7999 npm run app
 
 ## Where things are
 
-Everything is in `src/lib/`. `src/App.svelte` only places the board, the chat
-and the settings page.
+Everything is in `src/lib/`. `src/App.svelte` only places the board, the chat,
+the settings page and the list of archived tasks.
 
 | Files | Hold |
 | --- | --- |
 | `api.ts` | The HTTP client, the event stream, and the types, mirrored by hand from the `spool-api` crate |
-| `board.svelte.ts` | Store: tasks and items, kept current through the event stream |
+| `board.svelte.ts` | Store: tasks (archived ones apart) and items, kept current through the event stream |
 | `Board.svelte`, `TaskNode.svelte`, `ItemNode.svelte`, `AxisNode.svelte` | The canvas (Svelte Flow): tasks as rows on a time axis, items as cards |
 | `layout.ts`, `RouteEdge.svelte` | Placing item cards by dependency depth and routing the edges between them |
 | `TaskMenu.svelte`, `ItemMenu.svelte`, `NewTask.svelte` | Changing and adding tasks and items by hand |
+| `ArchivedTasks.svelte` | The list of archived tasks, to reopen or delete one |
 | `QueueDock.svelte` | The queue, docked at the bottom of the board |
 | `chat.svelte.ts`, `Chat.svelte` | Store and panel for the conversation with one manager at a time |
 | `ChatBar.svelte`, `ChatIcon.svelte`, `NewChat.svelte` | The list of chats (main manager, task managers, standalone chats) and the mark of each kind; creating a standalone chat, reopening or deleting a closed one |

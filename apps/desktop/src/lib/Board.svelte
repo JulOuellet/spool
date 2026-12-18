@@ -286,6 +286,11 @@
           <button aria-pressed={timeline} onclick={() => switchView('timeline')}>Timeline</button>
           <button aria-pressed={!timeline} onclick={() => switchView('map')}>Map</button>
         </div>
+        {#if board.archived.length > 0}
+          <button class="archived" onclick={() => (ui.archivedOpen = true)} title="Archived tasks: reopen or delete them">
+            Archived {board.archived.length}
+          </button>
+        {/if}
         <button onclick={() => (ui.settingsOpen = true)}>Settings</button>
         {#if !chat.open}
           <button onclick={() => (chat.open = true)}>Manager</button>
@@ -415,6 +420,11 @@
 
   .views {
     display: flex;
+  }
+
+  .archived {
+    color: var(--muted);
+    white-space: nowrap;
   }
 
   .views button {

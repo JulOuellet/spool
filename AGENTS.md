@@ -604,7 +604,9 @@ needed from the user, raised by a manager or by the user.
   by `spool list`, and not shown in the app.
 - Task statuses: `open`, `done`, `archived`, set by hand. Progress
   (not started, in progress, blocked) is derived from a task's items, never
-  stored.
+  stored. An archived task leaves the board and the list of chats, while its manager,
+  conversation and queue requests stay as they are; the board's "Archived" button
+  (`ArchivedTasks.svelte`) lists the archived tasks, to reopen (back to `open`) or delete.
 - A task's `ref` is an optional, unique short key (such as a Jira epic key).
   The Rust field is `reference` because `ref` is a keyword.
 - Dates without a time (`start_date`, `due_date`) are `YYYY-MM-DD` text and
