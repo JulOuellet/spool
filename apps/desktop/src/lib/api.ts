@@ -119,6 +119,8 @@ export interface SubagentEnd {
   description: string
   // The item it worked on, when spoold could tell and the item still exists.
   item_id: number | null
+  // The model it ran on, as on its `Subagent`; null when that was never known.
+  model: string | null
   status: 'finished' | 'failed' | 'stopped'
 }
 
@@ -214,6 +216,9 @@ export interface Subagent {
   description: string
   // The item of the manager's task it works on, when spoold could tell.
   item_id: number | null
+  // The model it runs on, by its full name, once it has replied; before that the name
+  // the manager asked for (`haiku`), if it asked for one.
+  model: string | null
   status: 'running' | 'finished' | 'failed' | 'stopped'
   started_at: string
   // Null while it runs.

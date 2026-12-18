@@ -487,7 +487,7 @@
       </div>
     {/if}
 
-    <Subagents subagents={chat.subagents} {hues} />
+    <Subagents subagents={chat.subagents} {hues} model={chat.model} />
 
     <form onsubmit={(event) => (event.preventDefault(), submit())}>
       <SlashMenu bind:this={menu} bind:text={draft.text} quiet={recalled(draft.text)} />

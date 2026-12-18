@@ -117,10 +117,12 @@ pub(super) enum Event {
     /// The limits whose figures moved during a turn.
     LimitsMoved(Vec<Limit>),
     Subagent(SubagentNews),
-    /// What the subagent started by the manager's tool call `call` wrote. It is not part
-    /// of the manager's conversation.
+    /// What the subagent started by the manager's tool call `call` wrote, with the model
+    /// that wrote it unless the agent wrote it itself. It is not part of the manager's
+    /// conversation.
     SubagentSaid {
         call: String,
+        model: Option<String>,
         parts: Vec<Part>,
     },
     /// What the tools of that subagent returned.
@@ -206,6 +208,9 @@ pub(super) enum SubagentNews {
         /// The manager's tool call that started it.
         call: Option<String>,
         description: String,
+        /// The model the manager asked for, in its own words, if it asked for one. The
+        /// one the subagent runs on comes with what it says.
+        model: Option<String>,
     },
     /// Sent each time the subagent uses a tool.
     Progress { id: String, usage: SubagentUsage },

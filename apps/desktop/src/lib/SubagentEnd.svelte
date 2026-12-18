@@ -6,7 +6,7 @@
   import type { ChatMessage } from './api'
   import { findItem, itemId, taskColor, ui } from './board.svelte'
   import { formatTime } from './dates'
-  import { described, itemLabel } from './subagent'
+  import { described, itemLabel, modelLabel } from './subagent'
 
   let { message, hue, children }: { message: ChatMessage; hue?: string; children: Snippet } =
     $props()
@@ -39,6 +39,11 @@
       >
         {label}
       </button>
+    {/if}
+    {#if subagent.model}
+      <span class="model" title="The model this subagent ran on, {subagent.model}">
+        {modelLabel(subagent.model)}
+      </span>
     {/if}
     {#if reported}<span class="chevron">{open ? '▾' : '▸'}</span>{/if}
   </div>
@@ -132,6 +137,13 @@
 
   .item:hover {
     border-color: var(--task);
+  }
+
+  /* Above the row's button, for its own tooltip. */
+  .model {
+    position: relative;
+    flex-shrink: 0;
+    font-size: 12px;
   }
 
   .chevron {

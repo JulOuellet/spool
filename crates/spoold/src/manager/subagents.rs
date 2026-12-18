@@ -49,6 +49,10 @@ struct Subagent {
     task_id: String,
     tool_use_id: Option<String>,
     description: String,
+    /// The model the manager asked for, in its words.
+    asked_model: Option<String>,
+    /// The model that wrote its latest message, by its full name.
+    model: Option<String>,
     link: Option<Link>,
     status: SubagentStatus,
     started_at: DateTime<Utc>,
@@ -68,6 +72,8 @@ pub(super) struct Outcome {
     pub(super) id: String,
     pub(super) description: String,
     pub(super) item: Option<ItemId>,
+    /// The model it ran on, or the one asked for if it never wrote anything.
+    pub(super) model: Option<String>,
     pub(super) end: SubagentEnd,
     /// The last thing it wrote, which is what it tells the manager; empty if nothing.
     pub(super) report: String,
@@ -106,6 +112,7 @@ impl Subagents {
                 id,
                 call,
                 description,
+                model,
             } => {
                 if self.find(&id).is_some() {
                     return Change::None;
@@ -115,6 +122,8 @@ impl Subagents {
                     task_id: id,
                     tool_use_id: call,
                     description,
+                    asked_model: model,
+                    model: None,
                     link: described.map(Link::Described),
                     status: SubagentStatus::Running,
                     started_at: now,
@@ -161,6 +170,7 @@ impl Subagents {
             id: subagent.task_id.clone(),
             description: subagent.description.clone(),
             item: subagent.item(),
+            model: subagent.model().map(str::to_owned),
             end,
             report: subagent.last_message.clone().unwrap_or_default(),
             background: subagent.detached,
@@ -210,6 +220,17 @@ impl Subagents {
             subagent.link = Some(Link::Ran(item));
         }
         change
+    }
+
+    /// The model that wrote a message of the subagent started by the tool call `parent`.
+    pub(super) fn runs_on(&mut self, parent: &str, model: String) -> Change {
+        match self.started_by(parent) {
+            Some(subagent) if subagent.model.as_ref() != Some(&model) => {
+                subagent.model = Some(model);
+                Change::Progress
+            }
+            _ => Change::None,
+        }
     }
 
     /// What the tools of the subagent started by the tool call `parent` returned.
@@ -291,6 +312,10 @@ impl Subagent {
         })
     }
 
+    fn model(&self) -> Option<&str> {
+        self.model.as_deref().or(self.asked_model.as_deref())
+    }
+
     fn say(&mut self, text: String) {
         self.last_message = Some(shortened(text, REPORT_LENGTH));
     }
@@ -310,6 +335,7 @@ impl Subagent {
             id: self.task_id.clone(),
             description: self.description.clone(),
             item_id: self.item().map(|item| item.0),
+            model: self.model().map(str::to_owned),
             status: self.status,
             started_at: self.started_at,
             ended_at: self.ended_at,
@@ -415,6 +441,16 @@ mod tests {
             id: task_id.into(),
             call: Some(format!("call-{task_id}")),
             description: "Look around".into(),
+            model: None,
+        }
+    }
+
+    fn started_on(task_id: &str, model: &str) -> SubagentNews {
+        SubagentNews::Started {
+            id: task_id.into(),
+            call: Some(format!("call-{task_id}")),
+            description: "Look around".into(),
+            model: Some(model.into()),
         }
     }
 
@@ -600,12 +636,57 @@ mod tests {
     }
 
     #[test]
+    fn the_model_asked_for_is_shown_until_the_subagent_names_its_own() {
+        let now = Utc::now();
+        let mut subagents = Subagents::default();
+        subagents.heard(started_on("a1", "haiku"), None, now);
+        subagents.heard(started("a2"), None, now);
+        subagents.heard(started_on("a3", "haiku"), None, now);
+        let models = |subagents: &Subagents| -> Vec<Option<String>> {
+            let views = subagents.views(now).into_iter();
+            views.map(|view| view.model).collect()
+        };
+        assert_eq!(
+            models(&subagents),
+            [Some("haiku".into()), None, Some("haiku".into())]
+        );
+
+        let full = || "claude-haiku-4-5".to_owned();
+        assert_eq!(subagents.runs_on("call-a1", full()), Change::Progress);
+        assert_eq!(subagents.runs_on("call-a1", full()), Change::None);
+        assert_eq!(
+            subagents.runs_on("call-a2", "claude-test-1".into()),
+            Change::Progress
+        );
+        assert_eq!(subagents.runs_on("call-b1", full()), Change::None);
+        assert_eq!(
+            models(&subagents),
+            [
+                Some(full()),
+                Some("claude-test-1".into()),
+                Some("haiku".into())
+            ]
+        );
+
+        // One that ended before it wrote anything keeps what was asked for.
+        for id in ["a1", "a3"] {
+            subagents.heard(ended(id, SubagentStatus::Stopped), None, now);
+        }
+        assert_eq!(subagents.outcome("a1").unwrap().model, Some(full()));
+        assert_eq!(
+            subagents.outcome("a3").unwrap().model.as_deref(),
+            Some("haiku")
+        );
+    }
+
+    #[test]
     fn a_description_names_its_item_at_the_start() {
         let described = |description: &str| {
             described_item(&SubagentNews::Started {
                 id: "a1".into(),
                 call: None,
                 description: description.into(),
+                model: None,
             })
         };
 

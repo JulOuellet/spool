@@ -77,6 +77,9 @@ pub struct SubagentEnd {
     /// The item of the manager's task it worked on, when that was known and the item
     /// still exists.
     pub item_id: Option<i64>,
+    /// The model it ran on, as in `SubagentView`; absent when that was never known and
+    /// on the ends recorded before models were.
+    pub model: Option<String>,
     /// Never `running`.
     pub status: SubagentStatus,
 }
@@ -148,6 +151,10 @@ pub struct SubagentView {
     /// start of the description (`#12 ...`) or by a `spool start`, `done` or `block` it
     /// ran, which counts for more.
     pub item_id: Option<i64>,
+    /// The model it runs on: the full name Claude Code gives with the subagent's first
+    /// reply (`claude-haiku-4-5`). Until then, the name the manager asked for in the
+    /// `Agent` call (`haiku`), if it asked for one. Absent when neither is known.
+    pub model: Option<String>,
     pub status: SubagentStatus,
     pub started_at: DateTime<Utc>,
     /// Absent while it runs.
