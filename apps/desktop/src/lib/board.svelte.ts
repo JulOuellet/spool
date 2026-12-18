@@ -12,7 +12,7 @@ import {
   type TaskEdit,
   type TaskView,
 } from './api'
-import { appendDraft, chat, refreshChat, setChats } from './chat.svelte'
+import { appendDraft, chat, refreshChat, setChats, setTaskChats } from './chat.svelte'
 import { standaloneScope } from './api'
 import { keepDrafts } from './drafts.svelte'
 import { coalesced } from './coalesce'
@@ -42,6 +42,12 @@ export interface Task {
   dir: string | null
 }
 
+// A task that was taken off the board, with what is left to say of its items.
+export interface ArchivedTask extends Task {
+  itemCount: number
+  doneCount: number
+}
+
 export interface Item {
   id: string
   taskId: string | null
@@ -67,6 +73,8 @@ const OPEN_ENDED_DAYS = 14
 
 export const board = $state({
   tasks: [] as Task[],
+  // Last archived first.
+  archived: [] as ArchivedTask[],
   items: [] as Item[],
   // First to last.
   queue: [] as Request[],
@@ -91,6 +99,7 @@ export const ui = $state({
   menuAnchor: null as DOMRect | null,
   draggingOverDock: false,
   settingsOpen: false,
+  archivedOpen: false,
   // Bumped when node positions must be recomputed from the board.
   layoutVersion: 0,
 })
@@ -155,15 +164,28 @@ const refresh = coalesced(async () => {
     if (loaded === lastLoaded) return
     lastLoaded = loaded
     board.settings = settings
-    board.tasks = tasks.map(toTask)
-    // Items of archived tasks are not shown.
+    const open = tasks.filter((task) => task.status !== 'archived')
+    board.tasks = open.map(toTask)
+    // Items of archived tasks are not shown, only counted.
     board.items = items
-      .filter((item) => tasks.some((task) => task.id === item.task_id))
+      .filter((item) => open.some((task) => task.id === item.task_id))
       .map(toItem)
+    board.archived = tasks
+      .filter((task) => task.status === 'archived')
+      .sort((a, b) => b.updated_at.localeCompare(a.updated_at) || b.id - a.id)
+      .map((task) => {
+        const own = items.filter((item) => item.task_id === task.id)
+        return {
+          ...toTask(task),
+          itemCount: own.length,
+          doneCount: own.filter((item) => item.status === 'done').length,
+        }
+      })
     board.queue = queue.map(toRequest)
     board.loaded = true
     setChats(chats)
-    keepDrafts([...tasks.map((task) => task.id), ...chats.map((chat) => standaloneScope(chat.id))])
+    setTaskChats(open.map((task) => task.id))
+    keepDrafts([...open.map((task) => task.id), ...chats.map((chat) => standaloneScope(chat.id))])
     ui.layoutVersion++
   } catch {
     board.error = 'Cannot reach spoold. Is it running?'
@@ -308,10 +330,12 @@ export function itemRequests(id: string): Request[] {
   return board.queue.filter((request) => request.itemId === id)
 }
 
-// The task whose manager raised a request, if one did.
+// The task whose manager raised a request, if one did. An archived task's manager still can.
 export function raiserTask(request: Request): Task | undefined {
   const { raisedBy } = request
-  return raisedBy.kind === 'task_manager' ? findTask(taskId(raisedBy.task_id)) : undefined
+  if (raisedBy.kind !== 'task_manager') return undefined
+  const id = taskId(raisedBy.task_id)
+  return findTask(id) ?? board.archived.find((task) => task.id === id)
 }
 
 // Puts a request of the user's own about an item in the queue, unless the item has one.
@@ -371,6 +395,11 @@ export function setTaskDone(id: string, done: boolean) {
 // Archived tasks leave the board but stay in spoold.
 export function archiveTask(id: string) {
   send(api.setTaskStatus(numeric(id), 'archived'))
+}
+
+// Back on the board as an open task, whatever it was before.
+export function reopenTask(id: string) {
+  send(api.setTaskStatus(numeric(id), 'open'))
 }
 
 // Deletes the task and its items for good.

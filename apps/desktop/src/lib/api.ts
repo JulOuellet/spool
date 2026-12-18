@@ -319,7 +319,8 @@ function scoped(path: string, scope: Scope): string {
 }
 
 export const api = {
-  tasks: () => request<TaskView[]>('GET', '/tasks'),
+  // The archived ones included.
+  tasks: () => request<TaskView[]>('GET', '/tasks?archived=true'),
   items: () => request<ItemView[]>('GET', '/items'),
   createTask: (task: NewTask) => request<TaskView>('POST', '/tasks', task),
   setTaskStatus: (id: number, status: TaskStatus) =>

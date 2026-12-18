@@ -265,6 +265,15 @@ export function setChats(chats: StandaloneView[]) {
   if (shown && shownStandalone()?.closed_at !== null) selectChat(null)
 }
 
+// Takes in the ids of the tasks on the board. The chat of one that was archived or deleted
+// while it was shown gives way to the main manager, without opening the panel.
+export function setTaskChats(tasks: number[]) {
+  if (typeof chat.scope !== 'number' || tasks.includes(chat.scope)) return
+  const open = chat.open
+  selectChat(null)
+  chat.open = open
+}
+
 function keepChat(standalone: StandaloneView) {
   const others = chat.chats.filter((other) => other.id !== standalone.id)
   chat.chats = [...others, standalone].sort((a, b) => a.id - b.id)
