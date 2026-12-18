@@ -245,7 +245,7 @@ root manager for the whole board and one manager per task; a chat's scope is
     mark to clear.
 - Subagents (`spoold/src/manager/subagents.rs`, `Subagents.svelte`): each one the manager
   starts with Claude Code's `Agent` tool is a box above the chat input, with its
-  description, running time, token count and, when opened, its latest steps. They live
+  description, model, running time, token count and, when opened, its latest steps. They live
   in the manager's in-memory state and come with `GET /chat` (`subagents`); only how
   each ended is stored, so a restart of spoold, a crash of Claude Code or Clear leaves
   none running. What Claude Code (2.1.337) writes, which is all spoold relies on and which
@@ -267,6 +267,17 @@ root manager for the whole board and one manager per task; a chat's scope is
     Claude Code then wrote an empty turn, the turn about the second, and an empty turn.
   - An interrupt (`POST /chat/stop`) stops every subagent, background ones too, each with
     a `task_notification` of `stopped`.
+  - The model (`model` on a subagent in `GET /chat`) is the one Claude Code names in the
+    subagent's own `assistant` lines (`message.model`, the full name, such as
+    `claude-sonnet-5-5` under a manager on `claude-haiku-5-5`), so it is known from the
+    subagent's first reply; a name in angle brackets (`<synthetic>`) is skipped as for
+    the manager. Until then it is the `model` of the `Agent` call's input, when the
+    manager gave one: a short name (`sonnet`), which the adapter keeps by call id until
+    `task_started` names the call (`SubagentNews::Started`). The real name replaces it;
+    there is never more than one. The `task_*` lines name no model. With neither, none is
+    shown. The box shows it without `claude-` and a trailing date (`modelLabel` in
+    `subagent.ts`; the full name is in the tooltip), in the text's colour when it is not
+    the manager's model.
   - The token count is Claude Code's `total_tokens`: the size of the subagent's latest
     request (its whole context, cached or not) plus the reply, not a sum over requests.
   - A task manager's subagent is linked to the board item it works on, when that can be
@@ -290,11 +301,12 @@ root manager for the whole board and one manager per task; a chat's scope is
   manager; spoold forgets it after five minutes.
 - Subagent ends: when a subagent ends, the worker stores a message in the conversation
   (`record_end` in `manager.rs`, `append_subagent_end` in core): the API role `subagent`,
-  with `subagent` (its id, description, linked item and `finished`, `failed` or
+  with `subagent` (its id, description, linked item, model and `finished`, `failed` or
   `stopped`) and, as the body, its report. The report is the last thing the subagent
   wrote, which with Claude Code 2.1.337 is its `SubagentHandback` message (cut to 20 000
   characters; it may be empty). The stored row is a `peer` row with `subagent_end`,
-  `subagent_id`, `subagent_description` and `subagent_item_id` (migration 0018).
+  `subagent_id`, `subagent_description` and `subagent_item_id` (migration 0018) and
+  `subagent_model` (migration 0021; null on older rows and when no model was known).
   - Where it goes: a subagent the manager waits for (its `Agent` call has not returned)
     is recorded at once, so inside the turn, after the call and before what the manager
     says next. One that runs in the background (its call returned while it ran,
@@ -310,7 +322,7 @@ root manager for the whole board and one manager per task; a chat's scope is
     (`started_subagent` in the API, `subagent_id` on the row, set when `task_started`
     arrives).
   - In the app (`SubagentEnd.svelte`): a labelled entry, "Subagent finished" (or failed,
-    stopped) with the description and the item as in the box, and the report, rendered
+    stopped) with the description, the item and the model as in the box, and the report, rendered
     as markdown, closed until asked for. Each subagent of a conversation has a colour
     (`subagentHues` in `subagent.ts`: the task colours in turn, in the order the
     subagents appear in the conversation), shown on its box, on its end and on the label

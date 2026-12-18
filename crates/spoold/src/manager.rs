@@ -1195,9 +1195,16 @@ impl Worker {
                 }
             }
             Event::LimitsMoved(limits) => self.usage.noticed(&limits).await,
-            Event::SubagentSaid { call, parts } => {
+            Event::SubagentSaid { call, model, parts } => {
                 let item = self.own_item(items_ran(&parts)).await;
-                let change = lock(&self.state).subagents.said(&call, parts, item);
+                let change = {
+                    let subagents = &mut lock(&self.state).subagents;
+                    let named = model.map(|model| subagents.runs_on(&call, model));
+                    match subagents.said(&call, parts, item) {
+                        Change::None => named.unwrap_or(Change::None),
+                        change => change,
+                    }
+                };
                 self.subagents_changed(change);
             }
             Event::SubagentReturned { call, results } => {
@@ -1410,6 +1417,7 @@ impl Worker {
             id: &outcome.id,
             description: &outcome.description,
             item: outcome.item,
+            model: outcome.model.as_deref(),
             end: outcome.end,
             report: &outcome.report,
         };
@@ -1657,6 +1665,7 @@ fn message_view(message: Message) -> MessageView {
         id: message.subagent_id.clone().unwrap_or_default(),
         description: message.subagent_description.clone().unwrap_or_default(),
         item_id: message.subagent_item_id.map(|id| id.0),
+        model: message.subagent_model.clone(),
         status: match end {
             SubagentEnd::Finished => SubagentStatus::Finished,
             SubagentEnd::Failed => SubagentStatus::Failed,
@@ -2487,6 +2496,10 @@ mod tests {
         assert_eq!(call.output.as_deref(), Some("The subagent failed."));
         assert!(call.failed);
         assert_eq!(view.model.as_deref(), Some("claude-test-1"));
+        // The subagents ran on a model of their own, which their ends keep.
+        let end = view.messages[3].subagent.as_ref().unwrap();
+        assert_eq!(end.model.as_deref(), Some("claude-subagent-1"));
+        assert_eq!(view.subagents[0].model, end.model);
 
         assert_eq!(
             subagents(&view),
@@ -2699,6 +2712,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_subagent_shows_the_model_asked_for_then_the_one_it_runs_on() {
+        let manager = manager_running(FAKE_CLAUDE).await;
+
+        manager
+            .say("start a cheaper subagent".into())
+            .await
+            .unwrap();
+        let view = eventually(&manager, |view| !view.busy && !view.subagents.is_empty()).await;
+        assert_eq!(view.subagents[0].model.as_deref(), Some("quick"));
+
+        manager.say("is it renamed?".into()).await.unwrap();
+        let view = eventually(&manager, |view| !view.busy && view.messages.len() == 6).await;
+        assert_eq!(
+            view.subagents[0].model.as_deref(),
+            Some("claude-quick-test")
+        );
+        let end = view.messages[5].subagent.as_ref().unwrap();
+        assert_eq!(end.model.as_deref(), Some("claude-quick-test"));
+        assert_eq!(view.model.as_deref(), Some("claude-test-1"));
+    }
+
+    #[tokio::test]
     async fn stopping_the_manager_stops_its_subagents() {
         let manager = manager_running(FAKE_CLAUDE).await;
         manager.say("start a long subagent".into()).await.unwrap();
@@ -2729,6 +2764,15 @@ mod tests {
         );
         assert_eq!(view.subagents[0].tokens, Some(20005));
         assert_eq!(view.subagents[1].tokens, None);
+        // The second never wrote anything, and no model was asked for it.
+        let models = view
+            .subagents
+            .iter()
+            .map(|subagent| subagent.model.as_deref());
+        assert_eq!(
+            models.collect::<Vec<_>>(),
+            [Some("claude-subagent-1"), None]
+        );
         // The user stopped them: the conversation does not tell them so once for each.
         assert!(
             view.messages

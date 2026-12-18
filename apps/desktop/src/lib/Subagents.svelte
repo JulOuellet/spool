@@ -1,15 +1,21 @@
 <script lang="ts">
-  // The manager's subagents, one box each: what it is for, for how long it has run and
-  // how many tokens it holds. A box opens to show the subagent's latest steps. One that
+  // The manager's subagents, one box each: what it is for, the model it runs on (in the
+  // text colour when it is not the manager's), for how long it has run and how many tokens
+  // it holds. A box opens to show the subagent's latest steps. One that
   // ended says how, then leaves after a moment unless it is open. One that works on an
   // item of the board names it; a click on the name shows the item.
   import type { Subagent } from './api'
   import { findItem, itemId, taskColor, ui } from './board.svelte'
-  import { described, itemLabel } from './subagent'
+  import { described, itemLabel, modelLabel, otherModel } from './subagent'
   import ToolCall from './ToolCall.svelte'
 
-  // `hues` has the colour of each subagent the conversation names, by its id.
-  let { subagents, hues }: { subagents: Subagent[]; hues: Map<string, string> } = $props()
+  // `hues` has the colour of each subagent the conversation names, by its id; `model` is
+  // the manager's.
+  let {
+    subagents,
+    hues,
+    model,
+  }: { subagents: Subagent[]; hues: Map<string, string>; model: string | null } = $props()
 
   // How long a box stays once its subagent ended.
   const LINGER_MS = 20_000
@@ -83,6 +89,18 @@
             </button>
           {/if}
           {#if subagent.status !== 'running'}<span class="status">{subagent.status}</span>{/if}
+          {#if subagent.model}
+            {@const other = otherModel(subagent.model, model)}
+            <span
+              class="model"
+              class:other
+              title="The model this subagent runs on, {subagent.model}{other
+                ? `; the manager runs on ${model}`
+                : ''}"
+            >
+              {modelLabel(subagent.model)}
+            </span>
+          {/if}
           <span class="count">{elapsed(subagent)}</span>
           {#if subagent.tokens !== null}<span class="count">{tokens(subagent.tokens)}</span>{/if}
           <span class="chevron">{expanded ? '▾' : '▸'}</span>
@@ -216,6 +234,7 @@
   }
 
   .status,
+  .model,
   .count,
   .chevron {
     flex-shrink: 0;
@@ -225,6 +244,15 @@
 
   .failed .status {
     color: var(--danger);
+  }
+
+  /* Above the row's button, for its own tooltip. */
+  .model {
+    position: relative;
+  }
+
+  .model.other {
+    color: var(--text);
   }
 
   .details {

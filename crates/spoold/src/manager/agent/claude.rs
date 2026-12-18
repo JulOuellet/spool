@@ -53,6 +53,8 @@ const HIDDEN_COMMANDS: [&str; 7] = [
 ];
 // Claude Code also announces the shell commands it runs in the background this way.
 const AGENT_TASK: &str = "local_agent";
+// The tool the manager starts a subagent with; its input may name a `model`.
+const AGENT_TOOL: &str = "Agent";
 // The tool a subagent hands its report to the manager with, as its `message`.
 const REPORT_TOOL: &str = "SubagentHandback";
 const SHELL_TOOL: &str = "Bash";
@@ -152,6 +154,9 @@ struct Exchange {
     /// names the model's whole window as the context's limit, not the one it keeps the
     /// conversation within (seen with 2.1.337: 1 000 000 tokens, then 400 000).
     replied: bool,
+    /// The models the manager's calls of the `Agent` tool in this turn asked for, by
+    /// the call's id, until the subagent each started is announced.
+    asked_models: HashMap<String, String>,
     /// What the lines read so far said and nobody has asked for yet.
     events: VecDeque<Event>,
 }
@@ -300,7 +305,9 @@ impl Exchange {
                 notice,
             } => {
                 let started = matches!(notice, Some(Notice::Init)).then_some(Event::TurnStarted);
-                let news = notice.and_then(subagent_news).map(Event::Subagent);
+                let news = notice
+                    .and_then(|notice| subagent_news(notice, &mut self.asked_models))
+                    .map(Event::Subagent);
                 let terminal_only = terminal_slash_commands.map(Event::TerminalOnly);
                 let commands = commands.map(|commands| Event::Commands(offered(commands)));
                 let model = model.map(Event::Model);
@@ -316,8 +323,10 @@ impl Exchange {
                 message,
                 parent_tool_use_id: Some(call),
             } => {
+                let model = own_model(message.model);
                 let parts = subagent_parts(message.content);
-                self.events.push_back(Event::SubagentSaid { call, parts });
+                self.events
+                    .push_back(Event::SubagentSaid { call, model, parts });
             }
             Output::User {
                 message,
@@ -331,9 +340,17 @@ impl Exchange {
                 message,
                 parent_tool_use_id: None,
             } => {
-                let model = message.model.filter(|model| !model.starts_with('<'));
+                let model = own_model(message.model);
                 if model.is_some() {
                     self.replied = true;
+                }
+                for block in &message.content {
+                    if let Block::ToolUse { id, name, input } = block
+                        && name == AGENT_TOOL
+                        && let Some(model) = input["model"].as_str()
+                    {
+                        self.asked_models.insert(id.clone(), model.to_owned());
+                    }
                 }
                 let parts = parts(message.content);
                 self.events.push_back(Event::Said { model, parts });
@@ -354,10 +371,13 @@ impl Exchange {
                 id: request_id,
                 tool: tool(tool_name, input),
             })),
-            Output::Result { is_error, result } => self.events.push_back(Event::TurnEnded {
-                failed: is_error,
-                text: result,
-            }),
+            Output::Result { is_error, result } => {
+                self.asked_models.clear();
+                self.events.push_back(Event::TurnEnded {
+                    failed: is_error,
+                    text: result,
+                });
+            }
             _ => {}
         }
     }
@@ -463,6 +483,12 @@ fn content(text: String, images: &[NewImage]) -> Value {
     text.into_iter().chain(images).collect()
 }
 
+/// The model of an `assistant` line, unless Claude Code wrote the message itself, which
+/// it says with a name such as `<synthetic>`.
+fn own_model(model: Option<String>) -> Option<String> {
+    model.filter(|model| !model.starts_with('<'))
+}
+
 fn tool(name: String, input: Value) -> Tool {
     let command = input.get("command").and_then(Value::as_str);
     Tool {
@@ -527,8 +553,9 @@ fn tool_results(content: &Value) -> Vec<ToolResult> {
         .collect()
 }
 
-/// What a `system` line tells of a subagent, if it is about a task that is one.
-fn subagent_news(notice: Notice) -> Option<SubagentNews> {
+/// What a `system` line tells of a subagent, if it is about a task that is one. `asked`
+/// has the models the manager's calls asked for, by call.
+fn subagent_news(notice: Notice, asked: &mut HashMap<String, String>) -> Option<SubagentNews> {
     let usage = |usage: TaskUsage| SubagentUsage {
         tokens: usage.total_tokens,
         tool_uses: usage.tool_uses,
@@ -539,8 +566,9 @@ fn subagent_news(notice: Notice) -> Option<SubagentNews> {
             task_type,
             tool_use_id,
             description,
-        } => (task_type.as_deref() == Some(AGENT_TASK)).then_some(SubagentNews::Started {
+        } => (task_type.as_deref() == Some(AGENT_TASK)).then(|| SubagentNews::Started {
             id: task_id,
+            model: tool_use_id.as_ref().and_then(|call| asked.remove(call)),
             call: tool_use_id,
             description,
         }),
@@ -1131,7 +1159,7 @@ mod tests {
         let events = heard(&mut exchange, started(AGENT_TASK));
         assert!(matches!(
             &events[..],
-            [Event::Subagent(SubagentNews::Started { id, call: Some(call), description })]
+            [Event::Subagent(SubagentNews::Started { id, call: Some(call), description, model: None })]
                 if id == "a1" && call == "toolu_1" && description == "#12 Look around"
         ));
 
@@ -1173,6 +1201,46 @@ mod tests {
     }
 
     #[test]
+    fn a_subagent_starts_with_the_model_its_call_asked_for() {
+        let mut exchange = Exchange::default();
+        let call = |id: &str, name: &str, input: Value| json!({ "type": "tool_use", "id": id, "name": name, "input": input });
+        let called = json!({
+            "type": "assistant", "parent_tool_use_id": null,
+            "message": { "model": "claude-test-1", "content": [
+                call("toolu_1", AGENT_TOOL, json!({ "description": "Rename", "model": "haiku", "prompt": "Do it." })),
+                call("toolu_2", AGENT_TOOL, json!({ "description": "Think", "prompt": "Do it." })),
+                call("toolu_3", "Other", json!({ "model": "opus" })),
+            ] },
+        });
+        heard(&mut exchange, called);
+        let mut started = |call: &str| {
+            let line = task(
+                "task_started",
+                json!({ "tool_use_id": call, "description": "Rename", "task_type": AGENT_TASK }),
+            );
+            match heard(&mut exchange, line).pop() {
+                Some(Event::Subagent(SubagentNews::Started { model, .. })) => model,
+                other => panic!("not the start of a subagent: {other:?}"),
+            }
+        };
+
+        assert_eq!(started("toolu_1").as_deref(), Some("haiku"));
+        assert_eq!(started("toolu_2"), None);
+        assert_eq!(started("toolu_3"), None);
+
+        // What Claude Code writes in a subagent's name is of no model.
+        let synthetic = json!({
+            "type": "assistant", "parent_tool_use_id": "toolu_1",
+            "message": { "model": "<synthetic>", "content": [] },
+        });
+        let events = heard(&mut exchange, synthetic);
+        assert!(matches!(
+            &events[..],
+            [Event::SubagentSaid { model: None, .. }]
+        ));
+    }
+
+    #[test]
     fn what_a_subagent_writes_is_kept_apart_from_the_managers_own() {
         let mut exchange = Exchange::default();
         let wrote = json!({
@@ -1189,10 +1257,11 @@ mod tests {
 
         let events = heard(&mut exchange, wrote);
 
-        let [Event::SubagentSaid { call, parts }] = &events[..] else {
+        let [Event::SubagentSaid { call, model, parts }] = &events[..] else {
             panic!("not a subagent's message: {events:?}");
         };
         assert_eq!(call, "toolu_1");
+        assert_eq!(model.as_deref(), Some("claude-subagent-1"));
         let [
             Part::Text(text),
             Part::Tool { id, tool },

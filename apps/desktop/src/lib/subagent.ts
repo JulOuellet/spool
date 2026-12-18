@@ -18,6 +18,18 @@ export function itemLabel(description: string, item: number): string {
   return title && !same ? `#${item} ${title}` : `#${item}`
 }
 
+// A model's name without what every one of them has (`claude-`) and without the date some
+// end with: `claude-haiku-4-5-20251001` reads `haiku-4-5`. The full name goes in a tooltip.
+export function modelLabel(model: string): string {
+  return model.replace(/^claude-/, '').replace(/-\d{8}$/, '')
+}
+
+// Whether a subagent's model is another one than its manager's. The name a manager asked
+// for (`haiku`) is part of the full name it stands for.
+export function otherModel(model: string, manager: string | null): boolean {
+  return manager !== null && !manager.includes(model)
+}
+
 // The colours of the board's tasks, which the subagents of a conversation take in turn.
 const HUES = 6
 

@@ -247,6 +247,8 @@ pub struct Message {
     pub subagent_description: Option<String>,
     /// For the end of a subagent: the item it worked on, when that was known.
     pub subagent_item_id: Option<ItemId>,
+    /// For the end of a subagent: the model it ran on, when that was known.
+    pub subagent_model: Option<String>,
     /// Whether this is the first thing the manager said or did in a turn its agent
     /// started by itself, which no message of anyone's comes before.
     pub starts_turn: bool,
@@ -275,6 +277,9 @@ pub struct EndedSubagent<'a> {
     pub id: &'a str,
     pub description: &'a str,
     pub item: Option<ItemId>,
+    /// The model it ran on, as its agent names it, or the one that was asked for when
+    /// it never answered.
+    pub model: Option<&'a str>,
     pub end: SubagentEnd,
     /// What it told the manager, which may be nothing.
     pub report: &'a str,
@@ -712,7 +717,8 @@ async fn insert_subagent_end(
 ) -> sqlx::Result<Message> {
     sqlx::query_as(
         "INSERT INTO chat_messages (session_id, role, body, subagent_end, subagent_id, \
-         subagent_description, subagent_item_id) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *",
+         subagent_description, subagent_item_id, subagent_model) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
     )
     .bind(session_id)
     .bind(Role::Peer)
@@ -721,6 +727,7 @@ async fn insert_subagent_end(
     .bind(ended.id)
     .bind(ended.description)
     .bind(ended.item)
+    .bind(ended.model)
     .fetch_one(conn)
     .await
 }
@@ -1181,6 +1188,7 @@ mod tests {
             id: "a1",
             description: "#1 Add the endpoint",
             item: Some(item),
+            model: Some("claude-quick-test"),
             end: SubagentEnd::Failed,
             report: " It does not build. ",
         };
@@ -1192,6 +1200,7 @@ mod tests {
         let silent = EndedSubagent {
             id: "a2",
             item: Some(ItemId(99)),
+            model: None,
             end: SubagentEnd::Stopped,
             report: "",
             ..ended
@@ -1216,8 +1225,13 @@ mod tests {
             Some("#1 Add the endpoint")
         );
         assert_eq!(history[1].subagent_item_id, Some(item));
+        assert_eq!(
+            history[1].subagent_model.as_deref(),
+            Some("claude-quick-test")
+        );
         assert!(!history[1].starts_turn);
         assert_eq!(history[2].body, "");
+        assert_eq!(history[2].subagent_model, None);
         assert_eq!(history[2].subagent_end, Some(SubagentEnd::Stopped));
         assert_eq!(history[2].subagent_item_id, None);
         assert_eq!(history[3].role, Role::Manager);
@@ -1263,6 +1277,41 @@ mod tests {
         assert!(history.iter().all(|message| {
             message.subagent_end.is_none() && message.subagent_id.is_none() && !message.starts_turn
         }));
+    }
+
+    #[tokio::test]
+    async fn a_subagent_end_from_before_models_has_none() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let mut before = sqlx::migrate!();
+        let migrations = before.migrations.to_vec();
+        let earlier = migrations
+            .into_iter()
+            .filter(|migration| migration.version < 21);
+        before.migrations = std::borrow::Cow::Owned(earlier.collect());
+        before.run(&pool).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO chat_sessions (id) VALUES ('s');
+             INSERT INTO chat_messages (id, session_id, role, body) VALUES (1, 's', 'user', 'look');
+             INSERT INTO chat_messages
+                 (id, session_id, role, body, subagent_end, subagent_id, subagent_description)
+                 VALUES (2, 's', 'peer', 'It is in.', 'finished', 'a1', 'Add the endpoint');
+             INSERT INTO chat_images (message_id, media_type, data) VALUES (1, 'png', x'00');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        sqlx::migrate!().run(&pool).await.unwrap();
+
+        let history = ChatService::new(pool).history("s").await.unwrap();
+        assert_eq!(history[0].images.len(), 1);
+        assert_eq!(history[1].subagent_end, Some(SubagentEnd::Finished));
+        assert_eq!(history[1].body, "It is in.");
+        assert_eq!(history[1].subagent_model, None);
     }
 
     #[tokio::test]

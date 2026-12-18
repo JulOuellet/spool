@@ -39,6 +39,8 @@ applied_effort() {
 # The lines about a subagent, shaped like those of Claude Code 2.1.337. A subagent is the
 # task $1, started by the manager's Agent tool call $2.
 running=
+# The model the subagents' own lines name, as Claude Code does by its full name.
+agent_model=claude-subagent-1
 
 # The line Claude Code 2.1.337 writes in a turn when the plan's limits moved. $1: whether
 # requests go through (allowed or rejected); $2: the fraction of the session's limit used.
@@ -46,9 +48,12 @@ rate_limit() {
     echo '{"type":"rate_limit_event","rate_limit_info":{"status":"'"$1"'","resetsAt":4070926800,"rateLimitType":"five_hour","overageStatus":"rejected","overageDisabledReason":"org_level_disabled_until","isUsingOverage":false,"unifiedWindows":{"five_hour":{"utilization":'"$2"',"resetsAt":4070926800,"status":"'"$1"'"},"seven_day":{"utilization":0.41,"resetsAt":4071315600,"status":"allowed"}}},"uuid":"u","session_id":"x","written_at":"2098-12-31T23:30:00.938Z"}'
 }
 
-# $3: its description; $4: whether it runs in the background.
+# $3: its description; $4: whether it runs in the background; $5: the model the manager
+# asks for, by a short name as it does, if it asks for one.
 agent_started() {
-    echo '{"type":"assistant","message":{"model":"'"$model"'","content":[{"type":"tool_use","id":"'"$2"'","name":"Agent","input":{"description":"'"$3"'","prompt":"Do it.","subagent_type":"general-purpose","run_in_background":'"$4"'}}]},"parent_tool_use_id":null,"session_id":"x"}'
+    asked=
+    [ -n "$5" ] && asked='"model":"'"$5"'",'
+    echo '{"type":"assistant","message":{"model":"'"$model"'","content":[{"type":"tool_use","id":"'"$2"'","name":"Agent","input":{"description":"'"$3"'",'"$asked"'"prompt":"Do it.","subagent_type":"general-purpose","run_in_background":'"$4"'}}]},"parent_tool_use_id":null,"session_id":"x"}'
     echo '{"type":"system","subtype":"task_started","task_id":"'"$1"'","run_id":"r-'"$1"'","tool_use_id":"'"$2"'","description":"'"$3"'","subagent_type":"general-purpose","is_backgrounded":'"$4"',"spawn_depth":1,"task_type":"local_agent","prompt":"Do it.","uuid":"u","session_id":"x"}'
     if [ "$4" = true ]; then
         echo '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"'"$2"'","type":"tool_result","content":[{"type":"text","text":"Async agent launched successfully."}]}]},"parent_tool_use_id":null,"session_id":"x","tool_use_result":{"isAsync":true,"status":"async_launched","agentId":"'"$1"'","description":"'"$3"'"}}'
@@ -60,7 +65,7 @@ agent_started() {
 
 # The subagent runs the command $4 as its tool call $3; $5 is its token count by then.
 agent_ran() {
-    echo '{"type":"assistant","message":{"model":"claude-subagent-1","content":[{"type":"tool_use","id":"'"$3"'","name":"Bash","input":{"command":"'"$4"'","description":"Run it"}}],"usage":{"input_tokens":2,"cache_creation_input_tokens":17856,"cache_read_input_tokens":0,"output_tokens":17}},"parent_tool_use_id":"'"$2"'","session_id":"x"}'
+    echo '{"type":"assistant","message":{"model":"'"$agent_model"'","content":[{"type":"tool_use","id":"'"$3"'","name":"Bash","input":{"command":"'"$4"'","description":"Run it"}}],"usage":{"input_tokens":2,"cache_creation_input_tokens":17856,"cache_read_input_tokens":0,"output_tokens":17}},"parent_tool_use_id":"'"$2"'","session_id":"x"}'
     echo '{"type":"system","subtype":"task_progress","task_id":"'"$1"'","run_id":"r-'"$1"'","tool_use_id":"'"$2"'","description":"Running Run it","subagent_type":"general-purpose","usage":{"total_tokens":'"$5"',"tool_uses":1,"duration_ms":1387},"last_tool_name":"Bash","uuid":"u","session_id":"x"}'
 }
 
@@ -87,7 +92,7 @@ agent_returned() {
 
 # The subagent hands its report $4 to the manager, with the tool call $3.
 agent_reported() {
-    echo '{"type":"assistant","message":{"model":"claude-subagent-1","content":[{"type":"tool_use","id":"'"$3"'","name":"SubagentHandback","input":{"message":"'"$4"'"}}]},"parent_tool_use_id":"'"$2"'","session_id":"x"}'
+    echo '{"type":"assistant","message":{"model":"'"$agent_model"'","content":[{"type":"tool_use","id":"'"$3"'","name":"SubagentHandback","input":{"message":"'"$4"'"}}]},"parent_tool_use_id":"'"$2"'","session_id":"x"}'
     echo '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"'"$3"'","type":"tool_result","content":[{"type":"text","text":"{\"success\":true,\"message\":\"Report delivered to your caller.\"}"}]}]},"parent_tool_use_id":"'"$2"'","agent_id":"'"$1"'","session_id":"x"}'
 }
 
@@ -273,6 +278,19 @@ while IFS= read -r line; do
         # end comes with a turn of the user's.
         agent_got b1 toolu_3 s3 built false
         agent_ended b1 toolu_3 completed 21192
+        echo '{"type":"assistant","message":{"content":[{"type":"text","text":"It is."}]},"parent_tool_use_id":null}'
+        echo '{"type":"result","subtype":"success","is_error":false,"result":"It is."}'
+        ;;
+    *'a cheaper subagent'*)
+        agent_started f1 toolu_11 'Rename the files' true quick
+        echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Started."}]},"parent_tool_use_id":null}'
+        echo '{"type":"result","subtype":"success","is_error":false,"result":"Started."}'
+        ;;
+    *'is it renamed'*)
+        agent_model=claude-quick-test
+        agent_reported f1 toolu_11 s8 'Renamed.'
+        agent_ended f1 toolu_11 completed 18210
+        agent_model=claude-subagent-1
         echo '{"type":"assistant","message":{"content":[{"type":"text","text":"It is."}]},"parent_tool_use_id":null}'
         echo '{"type":"result","subtype":"success","is_error":false,"result":"It is."}'
         ;;
