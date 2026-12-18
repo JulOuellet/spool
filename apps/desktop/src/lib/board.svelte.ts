@@ -243,6 +243,9 @@ async function send(change: Promise<unknown>) {
 }
 
 // Opens the menu of a task or item next to `anchor`, or closes it if it was open.
+// The name under which the form of the add button is the board's open menu.
+export const ADD_MENU = 'new-task'
+
 export function toggleMenu(id: string, anchor: Element) {
   const open = ui.selected === id
   ui.selected = open ? null : id

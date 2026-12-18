@@ -1,6 +1,6 @@
 <script lang="ts">
   // The board's add button: a new task, or a new item when a task is being looked at.
-  import { addItem, addTask, closeMenu, findTask, ui } from './board.svelte'
+  import { ADD_MENU, addItem, addTask, closeMenu, findTask, ui } from './board.svelte'
   import { today } from './dates'
   import { focus } from './focus'
   import FolderField from './FolderField.svelte'
@@ -20,8 +20,7 @@
   const blank = () => ({ title: '', ref: '', link: '', dir: '', start: today(), due: '' })
 
   // Shares the board's one open menu, so Escape or a click on the canvas closes it.
-  const MENU = 'new-task'
-  const open = $derived(ui.selected === MENU)
+  const open = $derived(ui.selected === ADD_MENU)
   let draft = $state(blank())
 
   function submit(event: SubmitEvent) {
@@ -40,7 +39,7 @@
 </script>
 
 <div class="new-task">
-  <button class="primary" aria-expanded={open} onclick={() => (open ? closeMenu() : ((ui.menuAnchor = null), (ui.selected = MENU)))}>
+  <button class="primary" aria-expanded={open} onclick={() => (open ? closeMenu() : ((ui.menuAnchor = null), (ui.selected = ADD_MENU)))}>
     {task ? '+ Item' : '+ Task'}
   </button>
 
@@ -81,11 +80,13 @@
   }
 
   /* Opens to the right of the button, which is the first of the board's buttons: on a
-     narrow board there is no room to its left. */
+     narrow board there is no room to its left. Where the button is at the right, the form
+     is told to open the other way (`--form-left`, `--form-right`). */
   form {
     position: absolute;
     top: calc(100% + 0.5rem);
-    left: 0;
+    left: var(--form-left, 0);
+    right: var(--form-right, auto);
     width: 19rem;
   }
 

@@ -221,7 +221,8 @@ root manager for the whole board and one manager per task; a chat's scope is
   still write to it.
 - Unread chats: a chat whose manager finished while the user was not reading it is
   marked until they do, on its entry in the chat list (a dot) and on its task on the
-  board (a badge on its row in the list, on its row on the timeline and on its box).
+  board (a badge on its row in the list, in its header once opened, and on its row or
+  box on the timeline).
   - The mark is the `unread` column of the scope's current conversation in
     `chat_sessions`: `finished`, `failed` or null (`Unread` in `spool-core/src/chat.rs`).
     It is stored, so it holds across restarts of spoold and of the app, and a new
@@ -521,6 +522,8 @@ limits; reading them from what Claude Code writes is the adapter's
 
 The board is the left part of the window: every task at once, or one task with its
 items. `ui.view` says how every task is shown: as a list (the default) or on a timeline.
+The buttons at the top, the list and the dock are one distance (`--side`, 1rem) from the
+board's edges.
 
 ### The list
 
@@ -529,16 +532,23 @@ all of them at once are a list of rows (`TaskList.svelte`, `TaskRow.svelte`), pl
 elements that scroll, not a canvas. A canvas is for one task (its items depend on each
 other) and for the timeline (a place there is a date).
 
-- A row is one line, 40 px high: the task's colour, key and title, what its manager is
-  up to (needs you, working, failed, unread: `managerState` in `board.svelte.ts`), a
-  bar with done/total, the item being worked on or the next one, how many requests about
-  it are in the queue, and the due date (plain; amber within three days; a red pill when
-  past). Archived tasks are not listed.
+- The rows are as wide as the board lets them: they start and end where the dock does,
+  and end where the buttons do. The board gives them their width (`--rows-width`) so
+  that it is the same with and without a scrollbar, which is right of them. The title's
+  column takes the room that is left; the others are as wide as what they hold.
+- A row is one line, 56 px high, so that about ten fit above the dock in a window 900 px
+  high: the task's colour, key and title (16 px, the rest 13 px), what its manager is up
+  to (needs you, working, failed, unread: `managerState` in `board.svelte.ts`, drawn
+  by `ManagerPill.svelte`), a bar with done/total, the item being worked on or the next
+  one, how many requests about it are in the queue, and the due date (plain; amber
+  within three days; a red pill when past). Archived tasks are not listed.
 - The rows share one grid (`subgrid`), so each kind of thing is a column down the list,
   and a column that no row fills takes no room. A narrow list leaves out the least
-  telling first (container queries in `TaskRow.svelte`): the next item under 820 px,
-  then the bar and the queue, and at last the manager's state shrinks to its dot. At the
-  default half of a 1400 px window the next item is already left out.
+  telling first, so that the title keeps its room (container queries in
+  `TaskRow.svelte`): the next item under 900 px, the queue under 720 px, the bar under
+  560 px, and at last the manager's state shrinks to its dot. At the default half of a
+  1400 px window the next item and the queue are left out: with them the title would be
+  cut to a few words.
 - Order: rows are grouped by how much they need the user (`attention`): the manager
   waits for an answer or failed; left something unread; is working; the other open
   tasks; the done ones, dimmed. Within a group they are in the user's own order, which
@@ -554,24 +564,50 @@ other) and for the timeline (a place there is a date).
   the archived tasks.
 - A row is made once: the list's order is one text (`order` in `TaskList.svelte`), so a
   reload of the managers' states that moves no row goes through no row.
-- A click on a row (or Enter) opens the task: the canvas takes the list's place and
-  shows that task alone (`ui.opened`, `taskLayout`), framed between the buttons and the
-  dock; a task too wide to be read whole opens on its next item. "← All tasks" and
-  Escape (outside a text field and the chat) go back, and the list is where it was
-  scrolled to. The task's key stands beside "← All tasks", since the task's own header
-  may be out of view.
-- Inside a task the canvas zooms out no further than where its cards stay readable
-  (`READABLE_ZOOM`), or than the whole task if that is further. Svelte Flow reads
-  `minZoom` for zooming by hand only when it starts, so the board hands it each change
-  (`setMinZoom` of its store).
+- A click on a row (or Enter) opens the task (`ui.opened`), which then is the board:
+  see "An opened task". "← All tasks" and Escape (outside a text field and the chat) go
+  back, and the list is where it was scrolled to.
 - A row's `⋯` button, or a right click on the row, opens the task's menu (`TaskMenu`):
   title, ref, dates, link and folder, new items, chat, done, archive, delete.
 - `board.tasks` is in the user's order, so the chats of the tasks are listed in it too.
 
+### An opened task
+
+An opened task is the board, not a thing on it: there is no box around its items, and
+nothing to move but the items.
+
+- Its header is a band across the top that never moves (`TaskHeader.svelte`): "← All
+  tasks", the task's colour, key and title, its manager's state, done/total with a bar,
+  the due date, the folder, "+ Item" and `⋯` for the task's menu. The board's own
+  buttons are in the same band: right of the header where both fit in one row, else in
+  a row above it (`.head` in `Board.svelte`, a flex box that wraps in reverse).
+- Under the band the canvas (`.canvas`) runs down to the top of the dock, in the
+  task's tint. The board is a column there, so that the canvas has that size itself:
+  Svelte Flow then keeps the view inside it, and no card can lie under the header or
+  the dock. For the list and the timeline the canvas fills the board and the buttons
+  lie over it.
+- The item cards have no parent node (`taskLayout`). The view cannot leave the cards'
+  bounding box plus a margin (`translateExtent`): a task that fits in the canvas stays
+  in its middle and cannot be moved; a larger one stops at its ends. The zoom goes from
+  the whole task (never above 1) to 1.6. Svelte Flow reads these limits for moving by
+  hand only when it starts, so the board hands it each change (`setMinZoom`,
+  `setTranslateExtent` of its store). The views the board sets itself are not checked
+  by Svelte Flow: `within` does the same sum.
+- A task opens whole if that takes a zoom of 0.85 or more (`WHOLE_ZOOM`), never
+  magnified; a larger one opens at zoom 1 on its item in progress or its next one
+  (`taskHome`). Showing one item (a queue card, a subagent's item in the chat:
+  `ui.reveal`, `focusItem`) centres it at zoom 1 as far as the task's ends allow.
+- When the canvas changes size (the window, the chat) the view is brought back inside.
+- A task without items says so, with a button that opens the header's "+ Item" form
+  (`ADD_MENU`).
+- Dragging a card is only a gesture: it goes back to its place, unless it is dropped on
+  the dock, which queues it.
+
 ### A task's items
 
 `apps/desktop/src/lib/layout.ts` places a task's item cards in columns by dependency
-depth and builds the edges with them (`laneOf`, `laneLayout`).
+depth and builds the edges with them (`laneOf`, `cardsLayout`): from the canvas's
+origin for an opened task, inside the task's box on the timeline (`boxLayout`).
 
 - A dependency that skips columns gets a thin slot in each column it skips, so its edge
   runs between the cards there. `RouteEdge.svelte` draws the edge through those slots.
@@ -585,9 +621,10 @@ depth and builds the edges with them (`laneOf`, `laneLayout`).
 Every task is a row on a time axis, from its start date to its due date
 (`timelineLayout`). The wheel moves through time; the zoom is the board's.
 
-- Tasks are laid out in one of two ways (`ui.far`): with their items where those stay
-  readable with every task in the window (`timelineFits`), else as summaries
-  (`TimelineRow.svelte`), low rows without item nodes. A click on a task lays the items
+- A task is a box over its dates (`TimelineTask.svelte`). Tasks are laid out in one of
+  two ways (`ui.far`): with their items where those stay readable with every task in
+  the window (`timelineFits`), else as summaries (`TimelineRow.svelte`), low rows
+  without item nodes. A click on a task lays the items
   out and moves to it; "← Timeline" and Escape go back.
 - A summary's text is laid out at its size on screen and enlarged with a transform by
   `--summary-scale`, which the board sets in steps of 1.5 as the canvas is zoomed out.

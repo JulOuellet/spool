@@ -30,8 +30,6 @@ const TRAILING_DAYS = 42
 const TIMELINE_ROW_GAP = 36
 // A task shown alone: how far apart its columns are.
 const COLUMN_GAP = 70
-// Its box stays wide enough for its header even when it has few items.
-const MIN_COLUMNS = 3
 
 // One place in a column: a card, or the gap through which a dependency passes a column
 // that lies between its two cards.
@@ -204,15 +202,20 @@ export function timelineFits(height: number): boolean {
   return height / rows >= READABLE_ZOOM
 }
 
-// One task box with its item cards inside, `columnStep` apart, and the edges of its
-// dependencies.
-function laneLayout({ task, columns, routes }: Lane, box: Box, columnStep: number): Layout {
-  // The middle of each slot's left side, inside the box.
+// The item cards of a task, `columnStep` apart from `origin` on, and the edges of its
+// dependencies. The cards are placed inside the node `parentId`, if there is one.
+function cardsLayout(
+  { columns, routes }: Lane,
+  origin: Point,
+  columnStep: number,
+  parentId?: string,
+): Layout {
+  // The middle of each slot's left side.
   const places = new Map<string, Point>()
   columns.forEach((column, columnIndex) => {
-    let y = HEADER + PADDING
+    let y = origin.y
     for (const slot of column) {
-      places.set(slot.key, { x: PADDING + columnIndex * columnStep, y: y + slotHeight(slot) / 2 })
+      places.set(slot.key, { x: origin.x + columnIndex * columnStep, y: y + slotHeight(slot) / 2 })
       y += slotHeight(slot) + ROW_GAP
     }
   })
@@ -238,34 +241,22 @@ function laneLayout({ task, columns, routes }: Lane, box: Box, columnStep: numbe
   const sourceShifts = shifts('source')
   const targetShifts = shifts('target')
 
-  const nodes: Node[] = [
-    {
-      id: task.id,
-      type: 'task',
-      position: { x: box.x, y: box.y },
-      width: box.width,
-      height: box.height,
-      data: {},
-      draggable: false,
-      selectable: false,
-    },
-    ...columns.flat().flatMap((slot) =>
-      slot.item
-        ? [
-            {
-              id: slot.item.id,
-              type: 'item',
-              parentId: task.id,
-              position: { x: place(slot).x, y: place(slot).y - CARD_HEIGHT / 2 },
-              width: CARD_WIDTH,
-              height: CARD_HEIGHT,
-              data: {},
-              selectable: false,
-            },
-          ]
-        : [],
-    ),
-  ]
+  const nodes: Node[] = columns.flat().flatMap((slot) =>
+    slot.item
+      ? [
+          {
+            id: slot.item.id,
+            type: 'item',
+            parentId,
+            position: { x: place(slot).x, y: place(slot).y - CARD_HEIGHT / 2 },
+            width: CARD_WIDTH,
+            height: CARD_HEIGHT,
+            data: {},
+            selectable: false,
+          },
+        ]
+      : [],
+  )
 
   const edges: Edge[] = routes.map(({ id, slots }) => {
     const source = slots[0]
@@ -293,6 +284,23 @@ function laneLayout({ task, columns, routes }: Lane, box: Box, columnStep: numbe
   })
 
   return { nodes, edges }
+}
+
+// A task of the timeline: its box, with its item cards inside.
+function boxLayout(lane: Lane, box: Box, columnStep: number): Layout {
+  const id = lane.task.id
+  const node: Node = {
+    id,
+    type: 'task',
+    position: { x: box.x, y: box.y },
+    width: box.width,
+    height: box.height,
+    data: {},
+    draggable: false,
+    selectable: false,
+  }
+  const cards = cardsLayout(lane, { x: PADDING, y: HEADER + PADDING }, columnStep, id)
+  return { nodes: [node, ...cards.nodes], edges: cards.edges }
 }
 
 export interface Layout {
@@ -327,24 +335,24 @@ function rowsLayout(lanes: Lane[], height: number, rowGap: number, far: boolean)
     // Columns spread over the whole bar, so cards read left to right across its time span.
     const count = lane.columns.length
     const columnStep = count > 1 ? (width - PADDING * 2 - CARD_WIDTH) / (count - 1) : 0
-    return laneLayout(lane, { x, y, width, height }, columnStep)
+    return boxLayout(lane, { x, y, width, height }, columnStep)
   })
 
   return together([{ nodes: [axis], edges: [] }, ...tasks])
 }
 
-// One task alone on the canvas, with its items.
+// The items of one task alone on the canvas, from its origin on.
 export function taskLayout(id: string): Layout {
   const task = findTask(id)
   if (!task) return { nodes: [], edges: [] }
-  const lane = laneOf(task)
-  const box = {
-    x: 0,
-    y: 0,
-    width: widthFor(Math.max(MIN_COLUMNS, lane.columns.length), COLUMN_GAP),
-    height: boxHeight([lane]),
-  }
-  return laneLayout(lane, box, CARD_WIDTH + COLUMN_GAP)
+  return cardsLayout(laneOf(task), { x: 0, y: 0 }, CARD_WIDTH + COLUMN_GAP)
+}
+
+// How much room the cards of `taskLayout` take from the origin on.
+export function cardsSize(nodes: Node[]): Size {
+  const far = (side: 'x' | 'y', length: 'width' | 'height') =>
+    Math.max(0, ...nodes.map((node) => node.position[side] + (node[length] ?? 0)))
+  return { width: far('x', 'width'), height: far('y', 'height') }
 }
 
 // Every task on the time axis: as summaries when `far`, else with its items.

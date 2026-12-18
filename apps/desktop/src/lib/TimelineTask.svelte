@@ -1,4 +1,6 @@
 <script lang="ts">
+  // A task on the timeline: a box over its dates, with its item cards inside or, seen from
+  // afar, its summary.
   import { NodeResizeControl, ResizeControlVariant, type NodeProps } from '@xyflow/svelte'
   import { fade } from 'svelte/transition'
   import {
@@ -82,19 +84,17 @@
       </div>
     {/if}
 
-    {#if ui.view === 'timeline'}
-      <!-- Dragging the right edge moves the due date. -->
-      <NodeResizeControl
-        position="right"
-        variant={ResizeControlVariant.Line}
-        minWidth={minTaskWidth(id, ui.far)}
-        onResize={(_, { width }) => setDue(id, addDays(task.start, Math.round(width / DAY_WIDTH)))}
-        onResizeEnd={() => {
-          saveDue(id)
-          ui.layoutVersion++
-        }}
-      />
-    {/if}
+    <!-- Dragging the right edge moves the due date. -->
+    <NodeResizeControl
+      position="right"
+      variant={ResizeControlVariant.Line}
+      minWidth={minTaskWidth(id, ui.far)}
+      onResize={(_, { width }) => setDue(id, addDays(task.start, Math.round(width / DAY_WIDTH)))}
+      onResizeEnd={() => {
+        saveDue(id)
+        ui.layoutVersion++
+      }}
+    />
   </div>
 {/if}
 

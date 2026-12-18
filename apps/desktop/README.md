@@ -60,11 +60,13 @@ the settings page and the list of archived tasks.
 | --- | --- |
 | `api.ts` | The HTTP client, the event stream, and the types, mirrored by hand from the `spool-api` crate |
 | `board.svelte.ts` | Store: tasks (archived ones apart) and items, kept current through the event stream |
-| `Board.svelte` | The board: the list of every task, or the canvas, with the buttons above and the queue below |
+| `Board.svelte` | The board: the list of every task, one opened task, or the timeline, with the buttons above and the queue below |
 | `TaskList.svelte`, `TaskRow.svelte` | Every task as a list of rows, grouped by how much each needs you and reordered by dragging |
-| `TaskNode.svelte`, `ItemNode.svelte`, `AxisNode.svelte` | The canvas (Svelte Flow): one task with its items as cards, or every task as a row on a time axis |
-| `TimelineRow.svelte` | A task on the timeline as shown from afar, in place of its items |
-| `layout.ts`, `RouteEdge.svelte` | Placing one task alone or all of them on the time axis; placing item cards by dependency depth and routing the edges between them |
+| `TaskHeader.svelte` | The opened task across the top of the board: the way back, what it is, how far along, and its buttons |
+| `ManagerPill.svelte` | What a task's manager is up to, in a row and in the header |
+| `ItemNode.svelte` | An item card on the canvas (Svelte Flow) |
+| `TimelineTask.svelte`, `TimelineRow.svelte`, `AxisNode.svelte` | The timeline: a task as a box over its dates with its items, the same as shown from afar, and the time axis |
+| `layout.ts`, `RouteEdge.svelte` | Placing the items of one task alone, or all tasks on the time axis; placing item cards by dependency depth and routing the edges between them |
 | `TaskMenu.svelte`, `ItemMenu.svelte`, `NewTask.svelte` | Changing and adding tasks and items by hand |
 | `ArchivedTasks.svelte` | The list of archived tasks, to reopen or delete one |
 | `QueueDock.svelte` | The queue, docked at the bottom of the board |
