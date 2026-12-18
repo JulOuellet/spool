@@ -403,7 +403,7 @@
   }
 
   .cli-warning {
-    max-width: 22rem;
+    max-width: 20rem;
     margin: 0.5rem 0 0 auto;
     padding: 0.4rem 0.6rem;
     font-size: 12px;
