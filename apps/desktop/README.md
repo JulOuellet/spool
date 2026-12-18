@@ -61,7 +61,8 @@ the settings page and the list of archived tasks.
 | `api.ts` | The HTTP client, the event stream, and the types, mirrored by hand from the `spool-api` crate |
 | `board.svelte.ts` | Store: tasks (archived ones apart) and items, kept current through the event stream |
 | `Board.svelte`, `TaskNode.svelte`, `ItemNode.svelte`, `AxisNode.svelte` | The canvas (Svelte Flow): tasks as rows on a time axis, items as cards |
-| `layout.ts`, `RouteEdge.svelte` | Placing item cards by dependency depth and routing the edges between them |
+| `TaskSummary.svelte` | A task as shown from afar, in place of its items: a card on the map, a row on the timeline |
+| `layout.ts`, `RouteEdge.svelte` | Placing tasks, with their items or as summaries; placing item cards by dependency depth and routing the edges between them |
 | `TaskMenu.svelte`, `ItemMenu.svelte`, `NewTask.svelte` | Changing and adding tasks and items by hand |
 | `ArchivedTasks.svelte` | The list of archived tasks, to reopen or delete one |
 | `QueueDock.svelte` | The queue, docked at the bottom of the board |
@@ -71,7 +72,7 @@ the settings page and the list of archived tasks.
 | `drafts.svelte.ts`, `history.svelte.ts` | Each chat's unsent text and images; recalling sent prompts with the arrow keys |
 | `markdown.ts`, `highlight.ts` | Rendering replies: markdown made safe, code highlighted |
 | `Terminal.svelte` | A chat's terminal (xterm.js) over a WebSocket |
-| `usage.svelte.ts`, `PlanUsage.svelte` | The Claude plan's limits and their meters |
+| `usage.svelte.ts`, `PlanUsage.svelte` | The Claude plan's limits: a block among the board's buttons, which opens a card with a meter per limit |
 | `cli.svelte.ts` | The warning shown on the board when the managers' `spool` command is not of spoold's build |
 | `Settings.svelte` | The settings page |
 | `FolderField.svelte`, `shell.ts` | A folder's path, typed or chosen with the system's dialog through the Electron bridge |

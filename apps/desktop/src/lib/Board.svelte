@@ -5,6 +5,7 @@
     SvelteFlow,
     useSvelteFlow,
     useViewport,
+    type Node,
     type Viewport,
   } from '@xyflow/svelte'
   import '@xyflow/svelte/dist/style.css'
@@ -29,7 +30,17 @@
   import ItemNode from './ItemNode.svelte'
   import NewTask from './NewTask.svelte'
   import PlanUsage from './PlanUsage.svelte'
-  import { AXIS_HEIGHT, buildLayout, CARD_HEIGHT, CARD_WIDTH, dayToX } from './layout'
+  import {
+    AXIS_HEIGHT,
+    buildLayout,
+    CARD_HEIGHT,
+    CARD_WIDTH,
+    dayToX,
+    overviewOf,
+    SUMMARY_ZOOM,
+    type Point,
+    type Size,
+  } from './layout'
   import QueueDock from './QueueDock.svelte'
   import RouteEdge from './RouteEdge.svelte'
   import TaskMenu from './TaskMenu.svelte'
@@ -40,8 +51,15 @@
   const MARGIN = 40
   // Room kept clear at the bottom of the canvas for the queue dock.
   const DOCK_SPACE = 180
-  // Below this zoom, cards are too small to read, so tasks collapse into summaries.
-  const SUMMARY_ZOOM = 0.6
+  // How far the buttons at the top are from the canvas's edge.
+  const TOOLS_MARGIN = 15
+  // Summaries are never shown larger than this, which keeps them under SUMMARY_ZOOM.
+  const FAR_ZOOM = 0.58
+  // Each step further out, the text of the summaries is drawn this much larger.
+  const SCALE_STEP = 1.5
+  const SCALE_STEPS = 4
+  // The buttons at the top are cut down to fit a board narrower than this.
+  const NARROW = 700
   // The zoom used when flying to a single card.
   const READING_ZOOM = 0.85
   const RESIZE_SETTLE_MS = 120
@@ -49,34 +67,46 @@
   const MENU_GAP = 8
   // Where today sits across the window when the timeline opens.
   const TODAY_AT = 0.25
-  const padding = {
-    top: `${MARGIN}px`,
-    left: `${MARGIN}px`,
-    right: `${MARGIN}px`,
-    bottom: `${DOCK_SPACE}px`,
-  } as const
 
   const flow = useSvelteFlow()
   const viewport = useViewport()
 
-  const opening = buildLayout(ui.view)
+  // Map: how many tasks sit side by side, and where the first one is.
+  let columns = 2
+  let origin: Point = { x: 0, y: 0 }
+  const layout = () => buildLayout({ view: ui.view, far: ui.far, columns, origin })
+
+  const opening = layout()
   let nodes = $state.raw(opening.nodes)
   let edges = $state.raw(opening.edges)
   let dock = $state<HTMLElement>()
   let width = $state(0)
   let height = $state(0)
-  // True while tasks glide between their timeline and map positions.
+  // The height of the buttons at the top, which take more than one row on a narrow board.
+  let toolsHeight = $state(0)
+  // True while tasks glide to their places in another arrangement.
   let switching = $state(false)
+  let settling: ReturnType<typeof setTimeout> | undefined
   let flowReady = $state(false)
   let opened = false
   const timeline = $derived(ui.view === 'timeline')
-  const far = $derived(viewport.current.zoom < SUMMARY_ZOOM)
+  // The text of the summaries keeps about one size on screen: it is enlarged by as much as
+  // the canvas is zoomed out, in steps, so that zooming lays the summaries out anew only
+  // now and then.
+  const summaryScale = $derived.by(() => {
+    const steps = Math.round(0.3 - Math.log(viewport.current.zoom) / Math.log(SCALE_STEP))
+    return SCALE_STEP ** Math.max(0, Math.min(steps, SCALE_STEPS))
+  })
+  // Timeline: the day at the left of the window, which the text of a summary stays right of.
+  const viewLeft = $derived(
+    ui.far && timeline ? (MARGIN - viewport.current.x) / viewport.current.zoom : null,
+  )
   const taskCount = $derived(board.tasks.length)
 
   // The task being looked at: the one under the middle of the window, once zoomed in
   // far enough to read its items.
   const taskInView = $derived.by(() => {
-    if (far) return null
+    if (ui.far) return null
     const { x, y, zoom } = viewport.current
     const centreX = (width / 2 - x) / zoom
     const centreY = (height / 2 - y) / zoom
@@ -106,22 +136,21 @@
 
   $effect(() => {
     ui.layoutVersion
-    ;({ nodes, edges } = untrack(() => buildLayout(ui.view)))
+    ;({ nodes, edges } = untrack(layout))
   })
 
   // The opening view needs both the canvas and the window size, which arrive separately.
   $effect(() => {
     if (flowReady && board.loaded && width > 0 && height > 0 && !opened) {
       opened = true
-      // Wait for the loaded tasks to be laid out before framing them.
-      tick().then(() => requestAnimationFrame(() => showOverview(0)))
+      untrack(() => showOverview(0))
     }
   })
 
   // The timeline is scaled to show every task, so it is reframed when their number changes.
   $effect(() => {
     taskCount
-    if (opened && untrack(() => timeline)) tick().then(() => showOverview())
+    if (opened && untrack(() => timeline)) untrack(() => showOverview())
   })
 
   // The board frames the chosen chat's task (everything, for the root manager) when a chat
@@ -162,28 +191,103 @@
     }
   }
 
-  function showOverview(duration = 500) {
+  function glide() {
+    switching = true
+    clearTimeout(settling)
+    settling = setTimeout(() => (switching = false), 600)
+  }
+
+  // Lays the tasks out with their items or as summaries, and waits for the canvas to
+  // have them.
+  async function arrange(far: boolean, side = columns, gliding = true) {
+    if (gliding && (far !== ui.far || side !== columns)) glide()
+    ui.far = far
+    columns = side
+    ui.layoutVersion++
+    await tick()
+    await new Promise(requestAnimationFrame)
+  }
+
+  // The part of the canvas that the buttons and the dock leave free.
+  function room(): Point & Size {
+    const top = timeline ? MARGIN : toolsHeight + 2 * TOOLS_MARGIN
+    return { x: MARGIN, y: top, width: width - 2 * MARGIN, height: height - top - DOCK_SPACE }
+  }
+
+  // Every task at once: with its items if those stay readable, else as summaries.
+  async function showOverview(duration = 500) {
     closeMenu()
+    const free = room()
+    const overview = overviewOf(ui.view, free)
+    await arrange(overview.far, overview.columns, duration > 0)
     if (timeline) {
       flow.setViewport(timelineHome(), { duration })
-    } else {
-      flow.fitView({ duration, padding, maxZoom: 1 })
+      return
     }
+    // In the middle of the free part, which fitView does not do below its largest zoom.
+    const tasks = flow.getNodesBounds(nodes.filter((node) => node.type === 'task'))
+    const zoom = Math.min(
+      ui.far ? FAR_ZOOM : 1,
+      free.width / tasks.width,
+      free.height / tasks.height,
+    )
+    const x = free.x + (free.width - tasks.width * zoom) / 2 - tasks.x * zoom
+    const y = free.y + (free.height - tasks.height * zoom) / 2 - tasks.y * zoom
+    flow.setViewport({ x, y, zoom }, { duration })
+  }
+
+  // Zooming across SUMMARY_ZOOM by hand swaps items and summaries. The canvas is in the
+  // middle of a zoom then, so it is left alone and the map is moved instead: the task
+  // under the pointer stays under it.
+  function swap(far: boolean, pointer: Point) {
+    const tasks = () => nodes.filter((node) => node.type === 'task')
+    // The place in a task's box that is nearest to the pointer, as a share of the box.
+    const share = ({ position, width = 1, height = 1 }: Node) => ({
+      x: Math.max(0, Math.min(1, (pointer.x - position.x) / width)),
+      y: Math.max(0, Math.min(1, (pointer.y - position.y) / height)),
+    })
+    const place = ({ position, width = 1, height = 1 }: Node, { x, y }: Point) => ({
+      x: position.x + x * width,
+      y: position.y + y * height,
+    })
+    const distance = (node: Node) => {
+      const nearest = place(node, share(node))
+      return Math.hypot(pointer.x - nearest.x, pointer.y - nearest.y)
+    }
+    const [before] = tasks().sort((a, b) => distance(a) - distance(b))
+    glide()
+    ui.far = far
+    ;({ nodes, edges } = layout())
+    const after = tasks().find((node) => node.id === before?.id)
+    if (!before || !after) return
+    const kept = share(before)
+    const [was, is] = [place(before, kept), place(after, kept)]
+    origin = { x: origin.x + was.x - is.x, y: origin.y + was.y - is.y }
+    ;({ nodes, edges } = layout())
   }
 
   // Shows the whole task when its cards stay readable; a long one opens on its next item instead.
-  function focusTask(id: string) {
+  async function focusTask(id: string) {
     closeMenu()
+    await arrange(false)
     const taskWidth = flow.getNode(id)?.width ?? 0
     const next = nextItem(id)
     if (next && taskWidth * SUMMARY_ZOOM > width - 2 * MARGIN) {
       focusItem(next.id)
     } else {
-      flow.fitView({ nodes: [{ id }], duration: 500, padding, maxZoom: 1.1 })
+      const { x, y } = room()
+      flow.fitView({
+        nodes: [{ id }],
+        duration: 500,
+        padding: { top: `${y}px`, left: `${x}px`, right: `${x}px`, bottom: `${DOCK_SPACE}px` },
+        minZoom: SUMMARY_ZOOM,
+        maxZoom: 1.1,
+      })
     }
   }
 
-  function focusItem(id: string) {
+  async function focusItem(id: string) {
+    if (ui.far) await arrange(false)
     const position = flow.getInternalNode(id)?.internals.positionAbsolute
     if (!position) return
     // Centre the card in the part of the canvas the dock leaves free.
@@ -204,14 +308,11 @@
     untrack(() => focusItem(id))
   })
 
-  async function switchView(view: View) {
+  function switchView(view: View) {
     if (view === ui.view) return
-    switching = true
+    glide()
     ui.view = view
-    ui.layoutVersion++
-    await tick()
-    requestAnimationFrame(() => showOverview())
-    setTimeout(() => (switching = false), 600)
+    showOverview()
   }
 
   // In the timeline the wheel moves through time instead of zooming.
@@ -240,8 +341,9 @@
 
 <div
   class="board"
-  class:far
   class:switching
+  style:--summary-scale={summaryScale}
+  style:--view-left={viewLeft === null ? null : `${viewLeft}px`}
   bind:clientWidth={width}
   bind:clientHeight={height}
   onwheelcapture={onwheel}
@@ -264,6 +366,11 @@
     }}
     onpaneclick={closeMenu}
     onmovestart={closeMenu}
+    onmove={(event, { zoom }) => {
+      if (!event || timeline || zoom < SUMMARY_ZOOM === ui.far) return
+      const at = 'clientX' in event ? event : { clientX: width / 2, clientY: height / 2 }
+      swap(!ui.far, flow.screenToFlowPosition({ x: at.clientX, y: at.clientY }))
+    }}
     onconnect={({ source, target }) => addDependency(target, source)}
     onnodedrag={({ event }) => (ui.draggingOverDock = isOverDock(event))}
     onnodedragstop={({ targetNode, event }) => {
@@ -275,12 +382,12 @@
   >
     <Background gap={24} patternColor="var(--grid)" />
     <Panel position="top-left">
-      <button onclick={() => showOverview()} disabled={far}>
+      <button onclick={() => showOverview()} disabled={ui.far}>
         ← {timeline ? 'Timeline' : 'All tasks'}
       </button>
     </Panel>
     <Panel position="top-right">
-      <div class="tools">
+      <div class="tools" bind:clientHeight={toolsHeight}>
         <NewTask task={taskInView} />
         <div class="views">
           <button aria-pressed={timeline} onclick={() => switchView('timeline')}>Timeline</button>
@@ -295,8 +402,8 @@
         {#if !chat.open}
           <button onclick={() => (chat.open = true)}>Manager</button>
         {/if}
+        <PlanUsage brief={width < NARROW} />
       </div>
-      <div class="usage"><PlanUsage /></div>
       {#if cli.warning}
         <p class="cli-warning" role="status">{cli.warning}</p>
       {/if}
@@ -350,7 +457,6 @@
     transition: opacity 0.25s;
   }
 
-  .board.far :global(.svelte-flow__edges),
   .board.switching :global(.svelte-flow__edges) {
     opacity: 0;
   }
@@ -358,7 +464,20 @@
   .board.switching :global(.svelte-flow__node) {
     transition:
       transform 0.45s ease,
-      width 0.45s ease;
+      width 0.45s ease,
+      height 0.45s ease;
+  }
+
+  /* Items that come back with their task wait for its box to have grown. */
+  .board.switching :global(.svelte-flow__node-item) {
+    animation: arrive 0.6s;
+  }
+
+  @keyframes arrive {
+    0%,
+    50% {
+      opacity: 0;
+    }
   }
 
   .board :global(.svelte-flow__connection-path) {
@@ -400,11 +519,9 @@
 
   .tools {
     display: flex;
-    gap: 0.75rem;
-  }
-
-  .usage {
-    margin-top: 0.5rem;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 0.5rem 0.75rem;
   }
 
   .cli-warning {

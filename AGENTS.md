@@ -499,10 +499,14 @@ limits; reading them from what Claude Code writes is the adapter's
 - The `usage_changed` event tells clients to read `GET /usage` again. The app also reads
   it every five minutes (`usage.svelte.ts`), which keeps the figures current while no
   manager works.
-- In the app (`PlanUsage.svelte`): a small meter per limit under the board's buttons, and
-  in the chat's header when the chat fills the window. From 80% a limit is in the warning
-  colour with its reset time; a reached one reads `limit reached, resets …` in red;
-  figures over 15 minutes old are dimmed. The tooltip has the reset time and the age.
+- In the app (`PlanUsage.svelte`): a button-sized block at the end of the board's
+  buttons, and in the chat's header when the chat fills the window. It shows a small
+  gauge per limit and names one limit, a reached one or else the most used; hovering it
+  or giving it the focus opens a card with a row per limit (meter, percentage, reset
+  time). From 80% a limit is in the warning colour, and the block adds its reset time; a
+  reached one reads `limit reached` in red; figures over 15 minutes old are dimmed. Each
+  row's tooltip has the reset time and the age. On a narrow board the block shows the
+  figure alone (`brief`).
 - `spool usage` prints the same for the managers, whose shared prompt names it. What they
   do with it is still to come.
 
@@ -517,6 +521,25 @@ depth and builds the edges with them (`buildLayout`).
 - The edges of one card leave and reach its side spread apart, in the order of where they go.
 - Hovering a card, or opening its menu, lights its own dependencies and dims the rest of
   its task (`emphasis` and `nearFocus` in `board.svelte.ts`).
+
+Tasks are laid out in one of two ways (`ui.far`): with their items, or as summaries
+(`TaskSummary.svelte`) where the items would be too small to read (`SUMMARY_ZOOM`).
+
+- A summary has a layout of its own, without item nodes: on the map a grid of cards of
+  one size, on the timeline a low row over the task's dates. The overview picks the way
+  and, on the map, how many tasks sit side by side, from what fits the window
+  (`overviewOf`); opening a task or an item lays the items out again.
+- Zooming across `SUMMARY_ZOOM` by hand swaps the two (`swap` in `Board.svelte`). The
+  canvas is not moved then, because it is in the middle of a zoom: the map's `origin` is,
+  so that the task under the pointer stays under it.
+- A summary's text is laid out at its size on screen and enlarged with a transform by
+  `--summary-scale`, which the board sets in steps of 1.5 as the canvas is zoomed out.
+  The text therefore stays readable, and zooming lays the summaries out anew only at a
+  step. What is shown depends on the room left (container queries on the card's size).
+- On the timeline a summary's text stays in the window while its row is (`--view-left`,
+  the only style the board sets on every move of the canvas).
+- A summary's `working` dot steps between two colours (`step-end`) instead of fading: it
+  may stay on for long, and a stepped colour costs no redraw in between.
 
 ## Domain layout
 
