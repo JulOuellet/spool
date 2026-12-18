@@ -27,7 +27,9 @@ Asking the user for something:
   is about one item, so that the user can open that item from the queue.
 - The user reads a queue item on a small card, away from your chat, often hours later.
   Write it so that they can act on it without opening the chat: name the thing itself (the
-  PR number, the file, the options to choose from), not "see above" or "the PR".
+  PR number, the file, the options to choose from), not "see above" or "the PR". The card
+  shows about three lines: put what is needed in a short first sentence, and keep the
+  details for your chat or the PR.
 - Raise one queue item per thing needed, as soon as you need it. Several can be open at
   the same time.
 - Then go on with whatever does not depend on the answer, or end your turn. Do not wait,

@@ -556,7 +556,10 @@ needed from the user, raised by a manager or by the user.
   reading.
 - In the app (`QueueDock.svelte`): a card shows the text, who raised it (the
   task's key, or "Manager" for the root manager) and the item's title; a click
-  opens the item, else the task, on the board. "Handled" is one click; on a
+  opens the item, else the task, on the board. Cards are all the same size: the text
+  is cut after three lines, and a card whose text is cut has a button that shows the
+  whole of it above the dock, which moves nothing (one at a time; Escape closes it).
+  "Handled" is one click; on a
   manager's request a reply field sits next to it, sent with the click or with
   Enter. "+" adds a text-only request of the user's own. On the board, an
   item's "Queue →" button, or dragging its card onto the dock, raises a request

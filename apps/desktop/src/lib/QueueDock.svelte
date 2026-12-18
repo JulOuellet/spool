@@ -30,6 +30,12 @@
   let moved = false
   // Cards animate into place after a swap; ignore the pointer until they settle.
   let lockedUntil = 0
+  // Whether each card's text is cut, by request id: only those offer the whole text.
+  let cut = $state<Record<string, boolean>>({})
+  let opened = $state<string | null>(null)
+  const openIndex = $derived(board.queue.findIndex((request) => request.id === opened))
+  // How far the opened card's right edge is from the dock's, where the whole text goes.
+  let openRight = $state(0)
 
   function submit(event: SubmitEvent) {
     event.preventDefault()
@@ -62,6 +68,31 @@
     return task || request.raisedBy.kind !== 'root_manager' ? taskColor(task) : 'var(--accent)'
   }
 
+  function watchCut(title: HTMLElement, id: string) {
+    const observer = new ResizeObserver(() => (cut[id] = title.scrollHeight > title.clientHeight))
+    observer.observe(title)
+    return {
+      destroy() {
+        observer.disconnect()
+        delete cut[id]
+      },
+    }
+  }
+
+  function place() {
+    const card = list.querySelector<HTMLElement>(`[data-id="${opened}"]`)
+    if (!card) return
+    // offsetLeft ignores both the list's scrolling and a card still animating into place.
+    const left = card.offsetLeft - list.scrollLeft
+    openRight = element!.clientWidth - left - card.offsetWidth
+    // Scrolled out of sight: its text would hang over other cards.
+    if (left + card.offsetWidth < 0 || openRight + card.offsetWidth < 0) opened = null
+  }
+
+  $effect(() => {
+    if (openIndex >= 0) place()
+  })
+
   function onpointerdown(event: PointerEvent, id: string) {
     if ((event.target as HTMLElement).closest('button, input')) return
     dragging = id
@@ -91,6 +122,8 @@
 
   // A vertical wheel does not scroll a sideways list by itself.
   function onwheel(event: WheelEvent) {
+    // The whole text of a card scrolls by itself.
+    if ((event.target as HTMLElement).closest('.whole')) return
     event.preventDefault()
     const unit =
       event.deltaMode === WheelEvent.DOM_DELTA_LINE
@@ -104,15 +137,19 @@
   }
 </script>
 
+<svelte:window onkeydown={(event) => event.key === 'Escape' && (opened = null)} />
+
 <section class="dock" class:receiving={ui.draggingOverDock} bind:this={element} {onwheel}>
-  <div class="list" bind:this={list} {onpointermove} {onpointerup} role="list">
+  <div class="list" bind:this={list} {onpointermove} {onpointerup} onscroll={place} role="list">
     {#each board.queue as request, index (request.id)}
       {@const item = findItem(request.itemId ?? '')}
       {@const from = origin(request)}
+      {@const about = item && item.title !== request.text ? item.title : ''}
       <div
         class="card"
         class:now={index === 0}
         class:dragging={dragging === request.id}
+        class:open={opened === request.id}
         data-id={request.id}
         style:--task={color(request)}
         role="listitem"
@@ -120,16 +157,14 @@
         transition:fade={{ duration: 150 }}
         onpointerdown={(event) => onpointerdown(event, request.id)}
       >
-        {#if from || index === 0}
+        {#if from || about || index === 0}
           <div class="origin">
             {from}
-            {#if index === 0}<span>now</span>{/if}
+            {#if about}<span class="about" title={about}>{about}</span>{/if}
+            {#if index === 0}<span class="first">now</span>{/if}
           </div>
         {/if}
-        <div class="title" title={request.text}>{request.text}</div>
-        {#if item && item.title !== request.text}
-          <div class="about" title={item.title}>{item.title}</div>
-        {/if}
+        <div class="title" use:watchCut={request.id}>{request.text}</div>
         <form class="actions" onsubmit={(event) => handle(event, request.id)}>
           <button class="primary" title="Dealt with: take it out of the queue">Handled</button>
           {#if from}
@@ -139,6 +174,19 @@
               aria-label="Reply to whoever asked"
               title="Your answer, sent with Handled. Enter sends it."
             />
+          {/if}
+          {#if cut[request.id]}
+            <button
+              type="button"
+              class="more"
+              aria-expanded={opened === request.id}
+              aria-controls="queue-whole"
+              aria-label="The whole text"
+              title={opened === request.id ? 'Close the whole text (Esc)' : 'Show the whole text'}
+              onclick={() => (opened = opened === request.id ? null : request.id)}
+            >
+              {opened === request.id ? '▾' : '▴'}
+            </button>
           {/if}
         </form>
       </div>
@@ -168,18 +216,31 @@
     {/if}
   </div>
 
+  <!-- Above the dock, so that opening a card moves neither the dock nor the board. -->
+  {#if openIndex >= 0}
+    {@const request = board.queue[openIndex]}
+    <div
+      class="whole"
+      id="queue-whole"
+      style:--task={color(request)}
+      style:--right="{openRight}px"
+      transition:fade={{ duration: 100 }}
+    >
+      {request.text}
+    </div>
+  {/if}
 </section>
 
 <style>
   /* The item a request is about. */
   .about {
+    flex: 1;
+    min-width: 0;
     overflow: hidden;
-    font-size: 11px;
+    font-weight: 400;
     color: var(--muted);
-    white-space: nowrap;
     text-overflow: ellipsis;
   }
-
 
   .dock {
     position: absolute;
@@ -190,7 +251,7 @@
     display: flex;
     align-items: stretch;
     gap: 1rem;
-    height: 132px;
+    height: 140px;
     padding: 0.9rem 1rem;
     box-sizing: border-box;
     background: color-mix(in oklab, var(--surface) 95%, transparent);
@@ -332,6 +393,10 @@
     }
   }
 
+  .card.open {
+    border-color: var(--task);
+  }
+
   .card.dragging {
     cursor: grabbing;
     border-color: var(--task);
@@ -340,13 +405,14 @@
 
   .origin {
     display: flex;
-    justify-content: space-between;
+    gap: 0.4rem;
+    white-space: nowrap;
     font-size: 11px;
     font-weight: 600;
     color: var(--task);
   }
 
-  .origin span {
+  .origin .first {
     margin-left: auto;
     color: var(--text);
     text-transform: uppercase;
@@ -354,18 +420,20 @@
   }
 
   .title {
-    flex: 1;
     font-weight: 500;
     overflow: hidden;
+    /* A long word, such as a link, must not widen the card. */
+    overflow-wrap: anywhere;
     display: -webkit-box;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
     -webkit-box-orient: vertical;
   }
 
   .actions {
     display: flex;
     gap: 0.4rem;
+    margin-top: auto;
   }
 
   .actions button {
@@ -390,14 +458,50 @@
     border-color: var(--task);
   }
 
-  .card:not(.now) .actions {
+  .actions .more {
+    margin-left: auto;
+    padding-inline: 0.35rem;
+    color: var(--muted);
+    background: transparent;
+    border-color: transparent;
+  }
+
+  .actions .more:hover,
+  .actions .more[aria-expanded='true'] {
+    color: var(--text);
+    border-color: var(--border);
+  }
+
+  .card:not(.now) .actions > :not(.more) {
     opacity: 0;
     transition: opacity 0.15s;
   }
 
-  .card:hover .actions,
-  .card:focus-within .actions {
+  .card:not(.now):hover .actions > *,
+  .card:not(.now):focus-within .actions > * {
     opacity: 1;
+  }
+
+  /* The whole text of the opened card, right above it. */
+  .whole {
+    position: absolute;
+    bottom: calc(100% + 8px);
+    right: clamp(0px, var(--right), 100% - min(340px, 100%));
+    width: 340px;
+    max-width: 100%;
+    max-height: min(320px, 50vh);
+    overflow-y: auto;
+    box-sizing: border-box;
+    padding: 0.6rem 0.8rem;
+    font-size: 13px;
+    line-height: 1.4;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    background: color-mix(in oklab, var(--task) 10%, var(--raised));
+    border: 1px solid var(--border);
+    border-left: 6px solid var(--task);
+    border-radius: 10px;
+    box-shadow: 0 12px 40px rgb(0 0 0 / 0.4);
   }
 
   .empty {
