@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte'
+  import { tick, untrack } from 'svelte'
   import { board, numeric, shortDir } from './board.svelte'
   import {
     answer,
@@ -158,6 +158,22 @@
     input?.setSelectionRange(input.value.length, input.value.length)
   })
 
+  // The conversation of a chat that was just chosen fades in once it has been read, and
+  // with it what else the reading brings (the folder, the model, the subagents). Nothing
+  // of it is shown before: neither the chat that was left nor the words for an empty one.
+  // Reloads of the shown chat do not count.
+  let awaited = true
+  let arriving = $state(false)
+  $effect(() => {
+    if (chat.loading) {
+      awaited = true
+      arriving = false
+    } else if (awaited) {
+      awaited = false
+      arriving = untrack(() => chat.mode) === 'chat'
+    }
+  })
+
   function dataUrl(file: File): Promise<string> {
     return new Promise((resolve, reject) => {
       const reader = new FileReader()
@@ -303,7 +319,7 @@
   {/if}
 
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <section {ondragover} {ondragleave} {ondrop}>
+  <section class:arriving {ondragover} {ondragleave} {ondrop}>
     <header>
       <div class="who">
         {#if standalone && renaming}
@@ -390,7 +406,12 @@
       {/key}
     {:else}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-    <div class="log" use:follow.watch {onclick}>
+    <div
+      class="log"
+      use:follow.watch
+      {onclick}
+      onanimationend={(event) => event.target === event.currentTarget && (arriving = false)}
+    >
       {#each entries as entry (entry.id)}
         {#if entry.reply}
           <div class="reply" class:follows={entry.reply.follows}>
@@ -443,7 +464,7 @@
           </div>
         {/if}
       {:else}
-        {#if !chat.busy}
+        {#if !chat.busy && !chat.loading}
           <p class="empty">
             {#if standalone}
               A chat of its own, outside the tasks: Claude Code in {shortDir(standalone.dir)}.
@@ -768,6 +789,11 @@
   header button:disabled {
     opacity: 0.4;
     cursor: default;
+  }
+
+  .arriving :is(.log, .dir, .model-choice, .effort-choice, .context),
+  .arriving :global(.subagents) {
+    animation: fade-in var(--chat-in) var(--ease-out);
   }
 
   .log {

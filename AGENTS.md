@@ -363,6 +363,13 @@ root manager for the whole board and one manager per task; a chat's scope is
   (`follow.svelte.ts`). A move up, told from the log's `scroll` and `wheel` events, stops
   that until they are back within a few pixels of the end, send a message, change chats
   or click the round button shown meanwhile, which has a dot when something arrived.
+- Choosing a chat (`selectChat`) empties the conversation and reads the new one
+  (`chat.loading` until it is read). Meanwhile nothing is shown in its place: neither
+  the chat that was left nor the words for an empty chat. Once read, the conversation
+  fades in (`arriving` in `Chat.svelte`, `--chat-in`), already at its end, together
+  with what the reading brought: the folder, the model, the reasoning level, the
+  context and the subagents. The name, the input and its draft change at once, and the
+  input has the focus. Reloads of the shown chat and a reply being written fade nothing.
 - In the app the chat is chosen explicitly and the board follows it, never the
   other way round (`chat.svelte.ts`, `Chat.svelte`): choosing a task's chat opens that
   task on the board, choosing the main manager's goes back to every task, and a
@@ -602,6 +609,26 @@ nothing to move but the items.
   (`ADD_MENU`).
 - Dragging a card is only a gesture: it goes back to its place, unless it is dropped on
   the dock, which queues it.
+
+### Coming into view
+
+A view that takes another's place fades in; the one it replaces is gone at once, so the
+two never overlap and a click cannot land on the one that leaves. The times, the easing
+and the rise are variables in `app.css` (`--view-in` 160 ms, `--chat-in` 140 ms,
+`--ease-out`, `--view-rise` 4 px), with the two keyframes (`fade-in`, `view-in`). Only
+`opacity` and `transform` are animated. With `prefers-reduced-motion` nothing moves and
+the fade lasts 1 ms: it still ends, which the chat waits for.
+
+- The list fades in and rises each time it is put on the page (an animation of `.list`):
+  back from a task, and from the timeline. Its scroll position is set before it shows.
+- An opened task: its header and the band behind it fade in, and the canvas fades in and
+  rises. The canvas stays on the page from task to task, so its animation is played
+  again by hand (`enter` in `motion.ts`, the `entering` class), after the view has
+  been set: the cards are never seen at another view. The header is made anew per task
+  (`{#key}`). Moving within the opened task (a queue card of the same task) glides the
+  view as before and fades nothing. The board's own buttons do not fade.
+- The timeline is not animated when it is switched to.
+- A chosen chat: see "Managers".
 
 ### A task's items
 

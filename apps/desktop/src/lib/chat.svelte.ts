@@ -43,6 +43,8 @@ const blank = () => ({
 export const chat = $state({
   // Whose conversation is shown.
   scope: null as Scope,
+  // True from the moment a chat is chosen until its conversation has been read.
+  loading: true,
   ...blank(),
   // The standalone chats, closed ones included.
   chats: [] as StandaloneView[],
@@ -120,6 +122,7 @@ const refreshShown = coalesced(async () => {
     if (scope !== chat.scope) return
     pendingDraft = ''
     Object.assign(chat, { ...view, messages: merged(chat.messages, view.messages) })
+    chat.loading = false
     if (view.model === null && askedModelOf !== scope) {
       askedModelOf = scope
       // Listing the commands starts the chat's Claude Code, which tells spoold its
@@ -128,6 +131,7 @@ const refreshShown = coalesced(async () => {
     }
   } catch {
     // The board already reports that spoold cannot be reached.
+    if (scope === chat.scope) chat.loading = false
   }
 })
 
@@ -185,6 +189,7 @@ export function selectChat(scope: Scope) {
   chat.selections++
   if (scope === chat.scope) return
   chat.scope = scope
+  chat.loading = true
   pendingDraft = ''
   Object.assign(chat, blank())
   refreshStatuses()
