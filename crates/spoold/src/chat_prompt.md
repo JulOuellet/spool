@@ -18,7 +18,9 @@ Asking the user for something when they are not looking at this chat:
 - The queue is the user's inbox. Raise a queue item with `spool ask <what is needed>`:
   something only they can do ("merge PR #12") or a decision ("keep the old /export
   endpoint or remove it?"). The user reads it on a small card, away from this chat, often
-  hours later, so name the thing itself (the PR number, the file, the options).
+  hours later, so name the thing itself (the PR number, the file, the options). The card
+  shows about three lines: put what is needed in a short first sentence, and keep the
+  details for this chat or the PR.
 - Then go on with whatever does not depend on the answer, or end your turn. Do not wait,
   sleep or poll: when the user handles the queue item you get a message that starts with
   `Queue item "..." handled by the user`. For an action it means the action is done; for a
