@@ -63,6 +63,7 @@ the settings page and the list of archived tasks.
 | `Board.svelte` | The board: the list of every task, one opened task, or the timeline, with the buttons above and the queue below |
 | `TaskList.svelte`, `TaskRow.svelte` | Every task as a list of rows, grouped by how much each needs you and reordered by dragging |
 | `TaskHeader.svelte` | The opened task across the top of the board: the way back, what it is, how far along, and its buttons |
+| `motion.ts` | Playing again the fade of an element that stays while what it shows is replaced; the times are variables in `app.css` |
 | `ManagerPill.svelte` | What a task's manager is up to, in a row and in the header |
 | `ItemNode.svelte` | An item card on the canvas (Svelte Flow) |
 | `TimelineTask.svelte`, `TimelineRow.svelte`, `AxisNode.svelte` | The timeline: a task as a box over its dates with its items, the same as shown from afar, and the time axis |

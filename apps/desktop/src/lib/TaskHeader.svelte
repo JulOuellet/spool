@@ -64,6 +64,7 @@
     gap: 0.75rem;
     min-width: 0;
     container-type: inline-size;
+    animation: fade-in var(--view-in) var(--ease-out);
   }
 
   /* A narrow header keeps its room for the task's name. */

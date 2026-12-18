@@ -31,6 +31,7 @@
   import { today } from './dates'
   import ItemMenu from './ItemMenu.svelte'
   import ItemNode from './ItemNode.svelte'
+  import { enter } from './motion'
   import NewTask from './NewTask.svelte'
   import PlanUsage from './PlanUsage.svelte'
   import {
@@ -334,7 +335,7 @@
   }
 
   // Puts a task's items on the canvas. Answers whether the canvas showed something else,
-  // which is then not worth gliding away from.
+  // which is then not worth gliding away from: the task fades in where it is to be.
   async function open(id: string): Promise<boolean> {
     if (timeline) {
       await arrange(false)
@@ -349,9 +350,11 @@
   // Shows a task with its items: as the board itself, or on the timeline.
   async function focusTask(id: string) {
     closeMenu()
-    const duration = (await open(id)) ? 0 : 500
+    const fresh = await open(id)
+    const duration = fresh ? 0 : 500
     if (timeline) frameOnTimeline(id, duration)
     else flow.setViewport(taskHome(id), { duration })
+    if (fresh) enter(canvas)
   }
 
   // An opened task is shown whole when its cards stay easy to read; a larger one opens on
@@ -398,7 +401,10 @@
 
   async function focusItem(id: string) {
     const task = findItem(id)?.taskId
-    if (task) centreOn(id, (await open(task)) ? 0 : 500)
+    if (!task) return
+    const fresh = await open(task)
+    centreOn(id, fresh ? 0 : 500)
+    if (fresh) enter(canvas)
   }
 
   function centreOn(id: string, duration: number) {
@@ -475,7 +481,10 @@
   <div class="top">
     <div class="head">
       {#if opened}
-        <TaskHeader id={opened} onback={() => showOverview()} />
+        <!-- Made anew for another task, so that it fades in like the canvas does. -->
+        {#key opened}
+          <TaskHeader id={opened} onback={() => showOverview()} />
+        {/key}
       {/if}
       <div class="tools" bind:clientHeight={toolsHeight}>
         {#if timeline && !ui.far}
@@ -678,6 +687,12 @@
     box-sizing: border-box;
     padding-left: var(--side);
     background: var(--bg);
+    animation: view-in var(--view-in) var(--ease-out);
+  }
+
+  /* An opened task's canvas, each time another task is put on it (`enter`). */
+  .canvas:global(.entering) {
+    animation: view-in var(--view-in) var(--ease-out);
   }
 
   /* The buttons lie over the canvas, which is still reached between them. */
@@ -702,8 +717,17 @@
     flex: none;
     padding: 0.75rem var(--side);
     pointer-events: auto;
+  }
+
+  /* The band itself is drawn apart, so that it fades in under the buttons, which stay. */
+  .task .top::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
     background: color-mix(in oklab, var(--task) 10%, var(--surface));
     border-bottom: 1px solid color-mix(in oklab, var(--task) 35%, transparent);
+    animation: fade-in var(--view-in) var(--ease-out);
   }
 
   /* The header is left of the buttons, or under them where both do not fit in one row. */

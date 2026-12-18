@@ -23,10 +23,39 @@
   --task-5: oklch(0.78 0.08 330);
   --task-6: oklch(0.8 0.09 140);
 
+  /* How what takes another view's place comes in: a short fade (`fade-in`), which for a
+     view of the board also rises a little (`view-in`). Tuned here for the whole app. */
+  --view-in: 160ms;
+  --view-rise: 4px;
+  --chat-in: 140ms;
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+
   font: 15px/1.5 'Geist Variable', system-ui, sans-serif;
   letter-spacing: -0.01em;
   color: var(--text);
   background: var(--bg);
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes view-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--view-rise));
+  }
+}
+
+/* Nothing moves, and the fade is over at once; it still ends, which is waited for. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --view-in: 1ms;
+    --view-rise: 0px;
+    --chat-in: 1ms;
+  }
 }
 
 html,
